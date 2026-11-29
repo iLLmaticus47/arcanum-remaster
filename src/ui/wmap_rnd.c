@@ -538,6 +538,13 @@ bool wmap_rnd_mod_load(void)
             if (tig_str_parse_named_value(&str, "TriggerCount:", &value)) {
                 entry->max_trigger_cnt = value;
             }
+
+            // REMASTER: Move on to the next line of the table. Without this
+            // every entry of a table was parsed from the table's first line,
+            // so each table only ever produced its first encounter. Lines are
+            // contiguous (see the "discontinuous" check above), and saves
+            // written by the original game list them as 50000, 50001, ...
+            mes_file_entry.num++;
         }
     }
 
@@ -603,6 +610,11 @@ bool wmap_rnd_save(TigFile* stream)
                     entry = &(table->entries[entry_idx]);
                     save_info[save_info_idx].trigger_cnt = entry->trigger_cnt;
                     save_info[save_info_idx].message_num = entry->message_num;
+                    // REMASTER: Advance to the next record. Without this every
+                    // entry overwrote record 0 and the rest of the array was
+                    // written uninitialized (the original game writes one record
+                    // per entry, in order).
+                    save_info_idx++;
                 }
             }
         }
