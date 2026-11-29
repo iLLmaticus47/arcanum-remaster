@@ -86,6 +86,11 @@ You must own Arcanum to play. This repository contains no game data.
   held).
 - Logbook: entry dates are drawn bold in dark red ink, so entries are easy to tell apart.
 - Mouse wheel turns logbook pages and scrolls the message history on the bottom bar.
+- Town map labels: while you walk through a town, the shops and services you pass (merchants
+  by the goods they stock: store, smith, gunsmith, herbalist, magick, tailor, inventor, junk
+  dealer, trader, gypsy, black market; innkeepers and healers by name) are labelled on that
+  town's map, only on its explored parts. They are remembered in `townmarks.ini` next to the
+  game (not in saves; safe to delete). Options > "Town Map Labels" turns them off.
 - Town map zoom: the mouse wheel over the town map zooms out (down) up to 4x and back in
   (up), keeping the same spot in the middle. Tiles are reduced by averaging and cached;
   notes, the party, routes and clicks work at every zoom.

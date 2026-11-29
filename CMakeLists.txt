@@ -86,6 +86,8 @@ set(SRCS
     "src/game/rarity.h"
     "src/game/quest_items.c"
     "src/game/quest_items.h"
+    "src/ui/town_marks.c"
+    "src/ui/town_marks.h"
     "src/game/hrp.c"
     "src/game/hrp.h"
     "src/game/invensource.c"

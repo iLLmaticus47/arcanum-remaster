@@ -11,6 +11,7 @@
 #include "game/tf.h"
 #include "ui/cyclic_ui.h"
 #include "ui/gameuilib.h"
+#include "ui/town_marks.h"
 
 #define MAX_CONTROLS 8
 
@@ -63,6 +64,8 @@ static void options_ui_voice_volume_get(int* value_ptr, bool* enabled_ptr);
 static void options_ui_voice_volume_set(int value);
 static void options_ui_music_volume_get(int* value_ptr, bool* enabled_ptr);
 static void options_ui_music_volume_set(int value);
+static void options_ui_town_map_labels_get(int* value_ptr, bool* enabled_ptr);
+static void options_ui_town_map_labels_set(int value);
 
 /**
  * 0x5CCD38
@@ -114,7 +117,7 @@ static OptionsUiControlInfo options_ui_tab_controls_meta[OPTIONS_UI_TAB_COUNT][M
         { true, CYCLIC_UI_CONTROL_MESSAGE_FILE, 0, "Floats", "mes\\OptionsFloats.mes", options_ui_floats_get, options_ui_floats_set },
         { true, CYCLIC_UI_CONTROL_NUMERIC_BAR, 0, "Float Speed", "", options_ui_float_speed_get, options_ui_float_speed_set },
         { true, CYCLIC_UI_CONTROL_MESSAGE_FILE, 0, "Combat Taunts", "mes\\OptionsOffOn.mes", options_ui_combat_taunts_get, options_ui_combat_taunts_set },
-        { false, 0, 0, "", "", NULL, NULL },
+        { true, CYCLIC_UI_CONTROL_MESSAGE_FILE, 0, "Town Map Labels", "mes\\OptionsOffOn.mes", options_ui_town_map_labels_get, options_ui_town_map_labels_set }, // REMASTER
         { false, 0, 0, "", "", NULL, NULL },
         { false, 0, 0, "", "", NULL, NULL },
     },
@@ -690,4 +693,16 @@ void options_ui_music_volume_get(int* value_ptr, bool* enabled_ptr)
 void options_ui_music_volume_set(int value)
 {
     settings_set_value(&settings, MUSIC_VOLUME_KEY, value);
+}
+
+// REMASTER: "Town Map Labels" (see ui/town_marks.h).
+void options_ui_town_map_labels_get(int* value_ptr, bool* enabled_ptr)
+{
+    *value_ptr = settings_get_value(&settings, TOWN_MARKS_ENABLED_KEY) ? 1 : 0;
+    *enabled_ptr = true;
+}
+
+void options_ui_town_map_labels_set(int value)
+{
+    settings_set_value(&settings, TOWN_MARKS_ENABLED_KEY, value ? 1 : 0);
 }

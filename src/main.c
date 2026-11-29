@@ -22,6 +22,7 @@
 #include "game/highres_config.h"
 #include "game/hrp.h"
 #include "game/quest_items.h"
+#include "ui/town_marks.h"
 #include "game/rarity.h"
 #include "game/remaster_config.h"
 #include "game/item.h"
@@ -553,6 +554,7 @@ void main_loop(void)
         gamelib_ping();
         iso_redraw();
         intgame_shimmer_update(); // REMASTER: shimmering divine item names
+        town_marks_ping(); // REMASTER: town map labels
 
         // REMASTER: `-autoshot:` developer screenshot.
         if (autoshot_seconds > 0) {

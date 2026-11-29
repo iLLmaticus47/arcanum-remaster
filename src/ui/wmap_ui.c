@@ -24,6 +24,7 @@
 #include "ui/anim_ui.h"
 #include "ui/intgame.h"
 #include "ui/textedit_ui.h"
+#include "ui/town_marks.h"
 #include "ui/types.h"
 
 typedef enum WmapUiMode {
@@ -667,6 +668,9 @@ bool wmap_ui_init(GameInitInfo* init_info)
 
     (void)init_info;
 
+    // REMASTER: Town map labels.
+    town_marks_init();
+
     if (!mes_load("mes\\WorldMap.mes", &wmap_ui_worldmap_mes_file)) {
         tig_debug_printf("wmap_ui_init: ERROR: failed to load msg file: mes\\WorldMap.mes!");
         exit(EXIT_FAILURE);
@@ -801,6 +805,8 @@ void wmap_ui_exit(void)
 {
     int mode;
     int tile;
+
+    town_marks_exit(); // REMASTER: town map labels
 
     wmap_ui_mode = WMAP_UI_MODE_WORLD;
     wmap_ui_state = WMAP_UI_STATE_NORMAL;
@@ -5101,6 +5107,101 @@ void wmap_town_refresh_zoomed(TigRect* bounds, TigRect* dirty_rect, TigVideoBuff
     }
 }
 
+// REMASTER: Town map labels (see ui/town_marks.h): a dot and the kind of
+// place, for shops and services seen in this town, on explored parts only.
+static tig_font_handle_t wmap_town_label_font = TIG_FONT_HANDLE_INVALID;
+
+static void wmap_town_draw_labels(TigRect* bounds, TigRect* dirty_rect)
+{
+    WmapInfo* wmap_info = &(wmap_ui_mode_info[WMAP_UI_MODE_TOWN]);
+    bool waitable = townmap_is_waitable(wmap_ui_townmap);
+    int index;
+
+    if (!town_marks_enabled() || wmap_info->tile_width <= 0 || wmap_info->tile_height <= 0) {
+        return;
+    }
+
+    if (wmap_town_label_font == TIG_FONT_HANDLE_INVALID) {
+        TigFont font_desc;
+
+        font_desc.flags = TIG_FONT_SHADOW;
+        tig_art_interface_id_create(229, 0, 0, 0, &(font_desc.art_id));
+        font_desc.str = NULL;
+        font_desc.color = tig_color_make(255, 215, 90);
+        tig_font_create(&font_desc, &wmap_town_label_font);
+    }
+
+    tig_font_push(wmap_town_label_font);
+
+    for (index = 0; index < town_marks_count(); index++) {
+        int64_t loc;
+        const char* label;
+        int map_x;
+        int map_y;
+        int col;
+        int row;
+        TigVideoBufferBlitInfo fog;
+        TigFont measure;
+        TigRect dot;
+        TigRect text_rect;
+        TigRect clipped;
+        int view_x;
+        int view_y;
+
+        if (!town_marks_get(index, wmap_ui_townmap, &loc, &label)) {
+            continue;
+        }
+
+        townmap_loc_to_coords(&wmap_ui_tmi, loc, &map_x, &map_y);
+
+        // Only on explored parts of the map.
+        col = map_x / wmap_info->tile_width;
+        row = map_y / wmap_info->tile_height;
+        if (map_x < 0 || map_y < 0 || col >= wmap_info->num_hor_tiles || row >= wmap_info->num_vert_tiles) {
+            continue;
+        }
+        if (!waitable
+            && (!townmap_tile_blit_info(wmap_ui_townmap, col + row * wmap_info->num_hor_tiles, &fog)
+                || fog.flags != 0)) {
+            continue;
+        }
+
+        view_x = bounds->x + wmap_view_delta(wmap_info, map_x, wmap_info->field_34);
+        view_y = bounds->y + wmap_view_delta(wmap_info, map_y, wmap_info->field_38);
+
+        // Dot.
+        dot.x = view_x - 2;
+        dot.y = view_y - 2;
+        dot.width = 5;
+        dot.height = 5;
+        if (tig_rect_intersection(&dot, dirty_rect, &clipped) == TIG_OK) {
+            tig_window_fill(wmap_ui_window, &clipped, tig_color_make(255, 215, 90));
+        }
+
+        // Label to the right of it, only when it fits inside the map.
+        measure.str = label;
+        measure.width = 0;
+        tig_font_measure(&measure);
+
+        text_rect.x = view_x + 5;
+        text_rect.y = view_y - measure.height / 2;
+        text_rect.width = measure.width + 1;
+        text_rect.height = measure.height + 1;
+
+        if (text_rect.x >= bounds->x
+            && text_rect.y >= bounds->y
+            && text_rect.x + text_rect.width <= bounds->x + bounds->width
+            && text_rect.y + text_rect.height <= bounds->y + bounds->height
+            && tig_rect_intersection(&text_rect, dirty_rect, &clipped) == TIG_OK) {
+            tig_font_bold_set(true);
+            tig_window_text_write(wmap_ui_window, label, &text_rect);
+            tig_font_bold_set(false);
+        }
+    }
+
+    tig_font_pop();
+}
+
 // 0x566130
 void wmap_town_refresh_rect(TigRect* rect)
 {
@@ -5256,6 +5357,7 @@ void wmap_town_refresh_rect(TigRect* rect)
         }
     }
 
+    wmap_town_draw_labels(&bounds, &dirty_rect); // REMASTER
     sub_566A80(&(wmap_ui_mode_info[WMAP_UI_MODE_TOWN]), &bounds, &dirty_rect);
     offset_x = wmap_view_delta(&(wmap_ui_mode_info[WMAP_UI_MODE_TOWN]), wmap_ui_mode_info[WMAP_UI_MODE_TOWN].field_3C.x, wmap_ui_mode_info[WMAP_UI_MODE_TOWN].field_34) - wmap_note_type_info[WMAP_NOTE_TYPE_CROSS].width / 2; // REMASTER: zoom
     offset_y = wmap_view_delta(&(wmap_ui_mode_info[WMAP_UI_MODE_TOWN]), wmap_ui_mode_info[WMAP_UI_MODE_TOWN].field_3C.y, wmap_ui_mode_info[WMAP_UI_MODE_TOWN].field_38) - wmap_note_type_info[WMAP_NOTE_TYPE_CROSS].height / 2; // REMASTER: zoom
