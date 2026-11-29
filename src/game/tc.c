@@ -16,6 +16,7 @@
 #define TEXT_CONVERSATION_VERT_SPACING 3
 
 static void tc_render_internal(TigRectListNode* node);
+static int tc_ui_height_to_world(int height);
 
 /**
  * Used to track index of the currently highlighted option.
@@ -415,11 +416,29 @@ void tc_clear(bool compact)
     tc_content_rect.x = (tc_iso_window_rect.width - tc_content_rect.width) / 2;
 
     // Adjust vertical position depending on normal vs. compact mode.
+    // REMASTER: The offsets are the height of the bottom interface bar, which
+    // is measured in interface space; convert them to world pixels so the box
+    // sits right above the (possibly magnified) bar.
     if (compact) {
-        tc_content_rect.y = tc_iso_window_rect.height - tc_content_rect.height - 37;
+        tc_content_rect.y = tc_iso_window_rect.height - tc_content_rect.height - tc_ui_height_to_world(37);
     } else {
-        tc_content_rect.y = tc_iso_window_rect.height - tc_content_rect.height - 159;
+        tc_content_rect.y = tc_iso_window_rect.height - tc_content_rect.height - tc_ui_height_to_world(159);
     }
+}
+
+// REMASTER: Converts a vertical distance from interface space to world pixels
+// (identity when interface scaling is off).
+static int tc_ui_height_to_world(int height)
+{
+    int ui_width;
+    int ui_height;
+
+    tig_window_screen_size(&ui_width, &ui_height);
+    if (ui_height <= 0 || ui_height == tc_iso_window_rect.height) {
+        return height;
+    }
+
+    return (height * tc_iso_window_rect.height + ui_height - 1) / ui_height;
 }
 
 /**
@@ -459,7 +478,10 @@ void tc_set_option(int index, const char* str)
     // font.
     //
     // TODO: Probably missing horizontal rect constraints.
+    // REMASTER: The box lives in the world window; convert the mouse position
+    // from interface space to world pixels.
     if (tig_mouse_get_state(&mouse_state) == TIG_OK
+        && (tig_window_screen_to_world(&(mouse_state.x), &(mouse_state.y)), true)
         && mouse_state.x - tc_iso_window_rect.x >= tc_content_rect.x
         && mouse_state.y - tc_iso_window_rect.y >= tc_content_rect.y
         && mouse_state.x - tc_iso_window_rect.x < tc_content_rect.x + tc_content_rect.width
@@ -515,6 +537,8 @@ void tc_set_option(int index, const char* str)
 int tc_handle_message(TigMessage* msg)
 {
     int index;
+    int mouse_x;
+    int mouse_y;
 
     // Make sure we're not in the editor.
     if (tc_editor) {
@@ -531,11 +555,17 @@ int tc_handle_message(TigMessage* msg)
         return -1;
     }
 
+    // REMASTER: The box lives in the world window; mouse messages are in
+    // interface space.
+    mouse_x = msg->data.mouse.x;
+    mouse_y = msg->data.mouse.y;
+    tig_window_screen_to_world(&mouse_x, &mouse_y);
+
     // Check if the mouse is within the content rectangle.
-    if (msg->data.mouse.x < tc_iso_window_rect.x + tc_content_rect.x
-        || msg->data.mouse.y < tc_iso_window_rect.y + tc_content_rect.y
-        || msg->data.mouse.x >= tc_iso_window_rect.x + tc_content_rect.x + tc_content_rect.width
-        || msg->data.mouse.y >= tc_iso_window_rect.y + tc_content_rect.y + tc_content_rect.height) {
+    if (mouse_x < tc_iso_window_rect.x + tc_content_rect.x
+        || mouse_y < tc_iso_window_rect.y + tc_content_rect.y
+        || mouse_x >= tc_iso_window_rect.x + tc_content_rect.x + tc_content_rect.width
+        || mouse_y >= tc_iso_window_rect.y + tc_content_rect.y + tc_content_rect.height) {
         // Mouse cursor is outside of the text conversation area, clear the
         // highlighted option.
         if (tc_highlighted_idx != -1) {
@@ -552,14 +582,14 @@ int tc_handle_message(TigMessage* msg)
         }
 
         // Calculate the option index based on the mouse's vertical position.
-        index = (msg->data.mouse.y - (tc_iso_window_rect.y + tc_content_rect.y)) / (tc_intermediate_video_buffer_rect.height / TEXT_CONVERSATION_LINES);
+        index = (mouse_y - (tc_iso_window_rect.y + tc_content_rect.y)) / (tc_intermediate_video_buffer_rect.height / TEXT_CONVERSATION_LINES);
         if (tc_options[index] != NULL) {
             return index;
         }
         return -1;
     case TIG_MESSAGE_MOUSE_MOVE:
         // Calculate the option index based on the mouse's vertical position.
-        index = (msg->data.mouse.y - (tc_iso_window_rect.y + tc_content_rect.y)) / (tc_intermediate_video_buffer_rect.height / TEXT_CONVERSATION_LINES);
+        index = (mouse_y - (tc_iso_window_rect.y + tc_content_rect.y)) / (tc_intermediate_video_buffer_rect.height / TEXT_CONVERSATION_LINES);
 
         // Clear the previous highlight if mouse moved to a different option.
         if (tc_highlighted_idx != index && tc_highlighted_idx != -1) {

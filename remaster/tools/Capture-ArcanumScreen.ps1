@@ -15,6 +15,8 @@ param(
     [string] $Exe = "arcanum-ce.exe",
     [string] $Save,
     [string[]] $Keys = @(),          # e.g. "I", "C", "L", "W", "ESCAPE", "TAB", "F1"...
+    [string[]] $Clicks = @(),        # left clicks "x,y" in window client pixels, sent only to the game window
+    [int] $ClickWaitMs = 3000,
     [int] $LoadWaitSec = 12,
     [int] $KeyWaitMs = 1500,
     [string[]] $ExtraArgs = @(),
@@ -36,6 +38,7 @@ public static class ArcWin {
     [DllImport("user32.dll")] public static extern uint MapVirtualKey(uint code, uint mapType);
     [DllImport("user32.dll")] public static extern bool PrintWindow(IntPtr h, IntPtr hdc, uint flags);
     [DllImport("user32.dll")] public static extern IntPtr GetForegroundWindow();
+    [DllImport("user32.dll")] public static extern bool PostMessage(IntPtr h, uint msg, IntPtr w, IntPtr l);
 }
 "@ -ReferencedAssemblies System.Drawing
 [ArcWin]::SetProcessDPIAware() | Out-Null
@@ -54,6 +57,18 @@ try {
     Start-Sleep -Seconds $LoadWaitSec
     [ArcWin]::SetForegroundWindow($h) | Out-Null
     Start-Sleep -Milliseconds 500
+
+    # Mouse clicks are posted to the game window itself, so they can never reach another program.
+    foreach ($c in $Clicks) {
+        $xy = $c -split ','
+        $lp = [IntPtr](([int]$xy[1] -shl 16) -bor ([int]$xy[0] -band 0xFFFF))
+        [ArcWin]::PostMessage($h, 0x0200, [IntPtr]::Zero, $lp) | Out-Null   # WM_MOUSEMOVE
+        Start-Sleep -Milliseconds 300
+        [ArcWin]::PostMessage($h, 0x0201, [IntPtr]1, $lp) | Out-Null        # WM_LBUTTONDOWN
+        Start-Sleep -Milliseconds 80
+        [ArcWin]::PostMessage($h, 0x0202, [IntPtr]::Zero, $lp) | Out-Null   # WM_LBUTTONUP
+        Start-Sleep -Milliseconds $ClickWaitMs
+    }
 
     # Key presses go to whatever window is in front, so only send them to the game.
     if ($Keys.Count -gt 0 -and [ArcWin]::GetForegroundWindow() -ne $h) {
