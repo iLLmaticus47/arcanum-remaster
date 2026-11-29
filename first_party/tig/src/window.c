@@ -1448,10 +1448,18 @@ int tig_window_text_write(tig_window_handle_t window_handle, const char* str, Ti
         return TIG_ERR_INVALID_PARAM;
     }
 
-    rc = tig_font_write(win->video_buffer, str, rect, &dirty_rect);
+    // REMASTER: HD text is drawn straight into the HD buffer; other text is
+    // mirrored by enlarging the written area.
+    if (win->hd_buffer != NULL && !win->hd_legacy && tig_font_hd_supported()) {
+        tig_font_hd_begin(win->video_buffer, win->hd_buffer, tig_window_hd_scale);
+        rc = tig_font_write(win->video_buffer, str, rect, &dirty_rect);
+        tig_font_hd_end();
+    } else {
+        rc = tig_font_write(win->video_buffer, str, rect, &dirty_rect);
 
-    if (rc == TIG_OK) {
-        tig_window_hd_sync(win, &dirty_rect);
+        if (rc == TIG_OK) {
+            tig_window_hd_sync(win, &dirty_rect);
+        }
     }
 
     dirty_rect.x += win->frame.x;

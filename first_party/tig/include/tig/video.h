@@ -126,6 +126,7 @@ void tig_video_capture_request(const char* path);
 int tig_video_ui_hd_scale_get(void);
 int tig_video_buffer_copy_scaled(TigVideoBuffer* src, const TigRect* src_rect, TigVideoBuffer* dst, const TigRect* dst_rect);
 int tig_video_buffer_blit_surface(TigVideoBuffer* dst, SDL_Surface* src, const TigRect* src_rect, const TigRect* dst_rect);
+int tig_video_buffer_blend_mask(TigVideoBuffer* dst, int x, int y, const uint8_t* mask, int width, int height, tig_color_t color);
 
 int tig_video_screenshot_set_settings(TigVideoScreenshotSettings* settings);
 int tig_video_screenshot_make(void);

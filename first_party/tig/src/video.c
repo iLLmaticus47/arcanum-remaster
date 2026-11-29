@@ -1796,6 +1796,45 @@ int tig_video_buffer_blit_surface(TigVideoBuffer* dst, SDL_Surface* src, const T
     return SDL_BlitSurface(src, &native_src_rect, dst->surface, &native_dst_rect) ? TIG_OK : TIG_ERR_GENERIC;
 }
 
+// REMASTER: Blends `color` into `dst` at (`x`, `y`) through an 8-bit coverage
+// mask of `width` x `height` (HD text glyphs). Clipped to the buffer.
+int tig_video_buffer_blend_mask(TigVideoBuffer* dst, int x, int y, const uint8_t* mask, int width, int height, tig_color_t color)
+{
+    SDL_Surface* surface = dst->surface;
+    int x0 = SDL_max(x, 0);
+    int y0 = SDL_max(y, 0);
+    int x1 = SDL_min(x + width, surface->w);
+    int y1 = SDL_min(y + height, surface->h);
+    int row;
+    int col;
+
+    if (x0 >= x1 || y0 >= y1) {
+        return TIG_OK;
+    }
+
+    if (!SDL_LockSurface(surface)) {
+        return TIG_ERR_GENERIC;
+    }
+
+    for (row = y0; row < y1; row++) {
+        uint32_t* pixels = (uint32_t*)((uint8_t*)surface->pixels + row * surface->pitch);
+        const uint8_t* src = mask + (row - y) * width - x;
+
+        for (col = x0; col < x1; col++) {
+            int alpha = src[col];
+            if (alpha == 255) {
+                pixels[col] = color;
+            } else if (alpha != 0) {
+                pixels[col] = tig_color_blend_alpha(color, pixels[col], alpha);
+            }
+        }
+    }
+
+    SDL_UnlockSurface(surface);
+
+    return TIG_OK;
+}
+
 // REMASTER: World layer control (layered rendering only).
 
 bool tig_video_is_layered(void)

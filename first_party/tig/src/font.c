@@ -24,6 +24,304 @@ static tig_color_t tig_font_shadow_color;
 // 0x630D54
 static tig_font_handle_t tig_font_default_font;
 
+// REMASTER: HD text. While a window with an HD buffer writes text, every
+// glyph is also drawn into that buffer at `tig_font_hd_scale` times the size,
+// from the same bitmap font: the glyph's coverage is captured once, enlarged
+// with Catmull-Rom interpolation and re-sharpened, so letters keep their shape
+// but get clean edges instead of enlarged pixels.
+#define TIG_FONT_HD_CACHE_SIZE 4096
+#define TIG_FONT_HD_SCRATCH_SIZE 128
+
+typedef struct TigFontHdGlyph {
+    tig_art_id_t art_id;
+    bool used;
+    bool valid;
+    int width;
+    int height;
+    uint8_t* coverage; // main pass (alpha from the palette)
+    uint8_t* silhouette; // shadow pass (every non-transparent pixel)
+} TigFontHdGlyph;
+
+static TigVideoBuffer* tig_font_hd_src;
+static TigVideoBuffer* tig_font_hd_dst;
+static int tig_font_hd_scale;
+static TigVideoBuffer* tig_font_hd_scratch;
+static TigFontHdGlyph tig_font_hd_cache[TIG_FONT_HD_CACHE_SIZE];
+
+static float tig_font_hd_cubic(float p0, float p1, float p2, float p3, float t)
+{
+    return p1 + 0.5f * t * (p2 - p0 + t * (2.0f * p0 - 5.0f * p1 + 4.0f * p2 - p3 + t * (3.0f * (p1 - p2) + p3 - p0)));
+}
+
+// Enlarges a `width` x `height` coverage map (0..1) by `scale` into 8-bit
+// alpha: Catmull-Rom resampling followed by a smoothstep that restores crisp,
+// one-pixel anti-aliased edges.
+static uint8_t* tig_font_hd_enlarge(const float* src, int width, int height, int scale)
+{
+    int dst_width = width * scale;
+    int dst_height = height * scale;
+    uint8_t* dst = (uint8_t*)MALLOC(dst_width * dst_height);
+    int x;
+    int y;
+
+#define TIG_FONT_HD_AT(px, py) (((px) < 0 || (py) < 0 || (px) >= width || (py) >= height) ? 0.0f : src[(py) * width + (px)])
+
+    for (y = 0; y < dst_height; y++) {
+        float sy = ((float)y + 0.5f) / (float)scale - 0.5f;
+        int iy = (int)SDL_floorf(sy);
+        float ty = sy - (float)iy;
+
+        for (x = 0; x < dst_width; x++) {
+            float sx = ((float)x + 0.5f) / (float)scale - 0.5f;
+            int ix = (int)SDL_floorf(sx);
+            float tx = sx - (float)ix;
+            float rows[4];
+            float v;
+            int k;
+
+            for (k = 0; k < 4; k++) {
+                int ry = iy - 1 + k;
+                rows[k] = tig_font_hd_cubic(TIG_FONT_HD_AT(ix - 1, ry),
+                    TIG_FONT_HD_AT(ix, ry),
+                    TIG_FONT_HD_AT(ix + 1, ry),
+                    TIG_FONT_HD_AT(ix + 2, ry),
+                    tx);
+            }
+
+            v = tig_font_hd_cubic(rows[0], rows[1], rows[2], rows[3], ty);
+
+            // Sharpen: map [0.3, 0.7] to [0, 1] with a smoothstep (centered,
+            // so strokes keep their original weight).
+            v = (v - 0.3f) / 0.4f;
+            if (v <= 0.0f) {
+                v = 0.0f;
+            } else if (v >= 1.0f) {
+                v = 1.0f;
+            } else {
+                v = v * v * (3.0f - 2.0f * v);
+            }
+
+            dst[y * dst_width + x] = (uint8_t)(v * 255.0f + 0.5f);
+        }
+    }
+
+#undef TIG_FONT_HD_AT
+
+    return dst;
+}
+
+// Renders a glyph into the scratch buffer with the given blit flags and reads
+// it back as a coverage map.
+static bool tig_font_hd_capture(tig_art_id_t glyph_art_id, int width, int height, unsigned int flags, tig_color_t background, bool silhouette, float* out)
+{
+    TigArtBlitInfo blit_info;
+    TigRect rect;
+    int x;
+    int y;
+
+    rect.x = 0;
+    rect.y = 0;
+    rect.width = width;
+    rect.height = height;
+
+    if (tig_video_buffer_fill(tig_font_hd_scratch, &rect, background) != TIG_OK) {
+        return false;
+    }
+
+    blit_info.flags = flags;
+    blit_info.art_id = glyph_art_id;
+    blit_info.src_rect = &rect;
+    blit_info.dst_rect = &rect;
+    blit_info.dst_video_buffer = tig_font_hd_scratch;
+    blit_info.color = tig_color_make(255, 255, 255);
+
+    if (tig_art_blit(&blit_info) != TIG_OK) {
+        return false;
+    }
+
+    for (y = 0; y < height; y++) {
+        for (x = 0; x < width; x++) {
+            unsigned int color;
+
+            if (tig_video_buffer_get_pixel_color(tig_font_hd_scratch, x, y, &color) != TIG_OK) {
+                return false;
+            }
+
+            if (silhouette) {
+                out[y * width + x] = color != background ? 1.0f : 0.0f;
+            } else {
+                out[y * width + x] = (float)tig_color_get_red(color) / 255.0f;
+            }
+        }
+    }
+
+    return true;
+}
+
+static TigFontHdGlyph* tig_font_hd_glyph_get(tig_art_id_t glyph_art_id, int width, int height)
+{
+    unsigned int index = (glyph_art_id * 2654435761u) % TIG_FONT_HD_CACHE_SIZE;
+    unsigned int probe;
+    TigFontHdGlyph* glyph = NULL;
+    float* map;
+
+    for (probe = 0; probe < TIG_FONT_HD_CACHE_SIZE; probe++) {
+        TigFontHdGlyph* entry = &(tig_font_hd_cache[(index + probe) % TIG_FONT_HD_CACHE_SIZE]);
+        if (!entry->used) {
+            glyph = entry;
+            break;
+        }
+        if (entry->art_id == glyph_art_id) {
+            return entry->valid ? entry : NULL;
+        }
+    }
+
+    if (glyph == NULL) {
+        return NULL;
+    }
+
+    glyph->used = true;
+    glyph->valid = false;
+    glyph->art_id = glyph_art_id;
+    glyph->width = width;
+    glyph->height = height;
+
+    if (width <= 0 || height <= 0
+        || width > TIG_FONT_HD_SCRATCH_SIZE
+        || height > TIG_FONT_HD_SCRATCH_SIZE) {
+        return NULL;
+    }
+
+    if (tig_font_hd_scratch == NULL) {
+        TigVideoBufferCreateInfo vb_create_info;
+
+        vb_create_info.flags = TIG_VIDEO_BUFFER_CREATE_SYSTEM_MEMORY;
+        vb_create_info.width = TIG_FONT_HD_SCRATCH_SIZE;
+        vb_create_info.height = TIG_FONT_HD_SCRATCH_SIZE;
+        vb_create_info.background_color = 0;
+        vb_create_info.color_key = 0;
+        if (tig_video_buffer_create(&vb_create_info, &tig_font_hd_scratch) != TIG_OK) {
+            tig_font_hd_scratch = NULL;
+            return NULL;
+        }
+    }
+
+    map = (float*)MALLOC(sizeof(float) * width * height);
+
+    if (tig_font_hd_capture(glyph_art_id, width, height, TIG_ART_BLT_BLEND_COLOR_CONST | TIG_ART_BLT_BLEND_ALPHA_SRC, tig_color_make(0, 0, 0), false, map)) {
+        glyph->coverage = tig_font_hd_enlarge(map, width, height, tig_font_hd_scale);
+
+        if (tig_font_hd_capture(glyph_art_id, width, height, TIG_ART_BLT_BLEND_COLOR_CONST, tig_color_make(255, 0, 255), true, map)) {
+            glyph->silhouette = tig_font_hd_enlarge(map, width, height, tig_font_hd_scale);
+            glyph->valid = true;
+        } else {
+            FREE(glyph->coverage);
+            glyph->coverage = NULL;
+        }
+    }
+
+    FREE(map);
+
+    return glyph->valid ? glyph : NULL;
+}
+
+// Draws one glyph (already drawn at `x`, `y` into the normal buffer) into the
+// HD buffer. Falls back to an enlarged copy of the normal buffer.
+static void tig_font_hd_glyph_draw(tig_art_id_t glyph_art_id, int x, int y, int width, int height, tig_color_t color, bool shadow)
+{
+    TigFontHdGlyph* glyph = tig_font_hd_glyph_get(glyph_art_id, width, height);
+    int scale = tig_font_hd_scale;
+
+    if (glyph != NULL) {
+        tig_video_buffer_blend_mask(tig_font_hd_dst,
+            x * scale,
+            y * scale,
+            shadow ? glyph->silhouette : glyph->coverage,
+            width * scale,
+            height * scale,
+            color);
+    } else {
+        TigVideoBufferData data;
+        TigRect src_rect;
+        TigRect dst_rect;
+
+        if (tig_video_buffer_data(tig_font_hd_src, &data) != TIG_OK) {
+            return;
+        }
+
+        src_rect.x = SDL_max(x, 0);
+        src_rect.y = SDL_max(y, 0);
+        src_rect.width = SDL_min(x + width, data.width) - src_rect.x;
+        src_rect.height = SDL_min(y + height, data.height) - src_rect.y;
+        if (src_rect.width <= 0 || src_rect.height <= 0) {
+            return;
+        }
+
+        dst_rect.x = src_rect.x * scale;
+        dst_rect.y = src_rect.y * scale;
+        dst_rect.width = src_rect.width * scale;
+        dst_rect.height = src_rect.height * scale;
+        tig_video_buffer_copy_scaled(tig_font_hd_src, &src_rect, tig_font_hd_dst, &dst_rect);
+    }
+}
+
+static void tig_font_hd_fill(TigRect* rect, tig_color_t color)
+{
+    TigRect hd_rect;
+
+    if (tig_font_hd_dst == NULL) {
+        return;
+    }
+
+    hd_rect.x = rect->x * tig_font_hd_scale;
+    hd_rect.y = rect->y * tig_font_hd_scale;
+    hd_rect.width = rect->width * tig_font_hd_scale;
+    hd_rect.height = rect->height * tig_font_hd_scale;
+    tig_video_buffer_fill(tig_font_hd_dst, &hd_rect, color);
+}
+
+// Fills in the normal buffer and, while HD text is active, in the HD buffer.
+static int tig_font_fill(TigVideoBuffer* video_buffer, TigRect* rect, tig_color_t color)
+{
+    tig_font_hd_fill(rect, color);
+    return tig_video_buffer_fill(video_buffer, rect, color);
+}
+
+bool tig_font_hd_supported(void)
+{
+    TigFontFlags flags = tig_font_stack[tig_font_stack_index]->flags;
+
+    return (flags & (TIG_FONT_SCALE | TIG_FONT_BLEND_ADD | TIG_FONT_NO_ALPHA_BLEND)) == 0;
+}
+
+void tig_font_hd_begin(TigVideoBuffer* src, TigVideoBuffer* dst, int scale)
+{
+    if (scale != tig_font_hd_scale) {
+        int index;
+
+        // Cached glyphs were enlarged for another scale.
+        for (index = 0; index < TIG_FONT_HD_CACHE_SIZE; index++) {
+            if (tig_font_hd_cache[index].coverage != NULL) {
+                FREE(tig_font_hd_cache[index].coverage);
+            }
+            if (tig_font_hd_cache[index].silhouette != NULL) {
+                FREE(tig_font_hd_cache[index].silhouette);
+            }
+            memset(&(tig_font_hd_cache[index]), 0, sizeof(tig_font_hd_cache[index]));
+        }
+        tig_font_hd_scale = scale;
+    }
+
+    tig_font_hd_src = src;
+    tig_font_hd_dst = dst;
+}
+
+void tig_font_hd_end(void)
+{
+    tig_font_hd_src = NULL;
+    tig_font_hd_dst = NULL;
+}
+
 // 0x5351D0
 int tig_font_init(TigInitInfo* init_info)
 {
@@ -387,9 +685,19 @@ int sub_535850(TigVideoBuffer* video_buffer, const char* str, int length, TigArt
                     blit_info->dst_rect->height = (int)((float)blit_info->dst_rect->height * tig_font_stack[tig_font_stack_index]->scale);
                 }
 
-                rc = tig_art_blit(blit_info);
-                if (rc != TIG_OK) {
-                    return rc;
+                {
+                    int glyph_x = blit_info->dst_rect->x;
+                    int glyph_y = blit_info->dst_rect->y;
+
+                    rc = tig_art_blit(blit_info);
+                    if (rc != TIG_OK) {
+                        return rc;
+                    }
+
+                    // REMASTER: HD text (see `tig_font_hd_begin`).
+                    if (tig_font_hd_dst != NULL) {
+                        tig_font_hd_glyph_draw(glyph_art_id, glyph_x, glyph_y, glyph_width, glyph_height, blit_info->color, shadow);
+                    }
                 }
             }
 
@@ -420,7 +728,7 @@ int sub_535850(TigVideoBuffer* video_buffer, const char* str, int length, TigArt
             ++blit_info->dst_rect->x;
             ++blit_info->dst_rect->y;
             --blit_info->dst_rect->width;
-            tig_video_buffer_fill(video_buffer,
+            tig_font_fill(video_buffer,
                 blit_info->dst_rect,
                 tig_color_make(10, 10, 10));
             --blit_info->dst_rect->x;
@@ -428,7 +736,7 @@ int sub_535850(TigVideoBuffer* video_buffer, const char* str, int length, TigArt
             ++blit_info->dst_rect->width;
         }
 
-        rc = tig_video_buffer_fill(video_buffer,
+        rc = tig_font_fill(video_buffer,
             blit_info->dst_rect,
             tig_font_stack[tig_font_stack_index]->underline_color);
 
@@ -454,7 +762,7 @@ int sub_535850(TigVideoBuffer* video_buffer, const char* str, int length, TigArt
             ++blit_info->dst_rect->x;
             ++blit_info->dst_rect->y;
             --blit_info->dst_rect->width;
-            rc = tig_video_buffer_fill(video_buffer,
+            rc = tig_font_fill(video_buffer,
                 blit_info->dst_rect,
                 tig_color_make(10, 10, 10));
             --blit_info->dst_rect->x;
@@ -462,7 +770,7 @@ int sub_535850(TigVideoBuffer* video_buffer, const char* str, int length, TigArt
             ++blit_info->dst_rect->width;
         }
 
-        tig_video_buffer_fill(video_buffer,
+        tig_font_fill(video_buffer,
             blit_info->dst_rect,
             tig_font_stack[tig_font_stack_index]->strike_through_color);
 
