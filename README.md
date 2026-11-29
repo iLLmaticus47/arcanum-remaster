@@ -1,3 +1,13 @@
+# Arcanum Remaster
+
+> [!WARNING]
+> **Work in progress.** This remaster is a long-term project that is still being actively developed and is **not finished**. Features may change, break, or be incomplete. There are no release builds yet.
+
+A remaster of *Arcanum: Of Steamworks and Magick Obscura* built on Arcanum Community Edition (below): quality-of-life improvements and better graphics that keep the original feel, with saves that stay compatible with the original game in both directions. See [REMASTER.md](REMASTER.md) for every change made so far.
+
+You must own Arcanum to play. This repository contains no game data.
+
+---
 # Arcanum Community Edition
 
 > [!IMPORTANT]

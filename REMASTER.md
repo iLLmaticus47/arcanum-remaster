@@ -6,6 +6,13 @@ Every change to upstream code is marked with a `REMASTER:` comment.
 
 You must own Arcanum to play. This repository contains no game data.
 
+## Status
+
+**Work in progress.** This is a long-term project that is still being actively developed and
+is not finished. Everything below works, but features may still change, and more are planned
+(graphics, interface and quality of life). There are no release builds yet: build it from
+source (32-bit).
+
 ## Goals
 
 - Quality-of-life improvements and better graphics, opt-in, without changing the game's feel.
