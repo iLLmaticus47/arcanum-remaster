@@ -113,6 +113,14 @@ void tig_video_display_fps(void);
 int tig_video_blit(TigVideoBuffer* src_video_buffer, TigRect* src_rect, TigRect* dst_rect);
 int tig_video_fill(const TigRect* rect, tig_color_t color);
 int tig_video_flip(void);
+
+// REMASTER: Layered rendering (world layer below the interface layer).
+bool tig_video_is_layered(void);
+void tig_video_world_size(int* width_ptr, int* height_ptr);
+void tig_video_world_buffer_set(TigVideoBuffer* video_buffer);
+void tig_video_world_visible_set(bool visible);
+void tig_video_world_suppress(bool suppress);
+
 int tig_video_screenshot_set_settings(TigVideoScreenshotSettings* settings);
 int tig_video_screenshot_make(void);
 int tig_video_get_palette(unsigned int* colors);

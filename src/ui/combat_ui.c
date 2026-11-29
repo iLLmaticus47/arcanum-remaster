@@ -128,6 +128,11 @@ bool combat_ui_init(GameInitInfo* init_info)
         return false;
     }
 
+    // REMASTER: The indicator is interface; place it in interface space.
+    window_data.rect.x = 0;
+    window_data.rect.y = 0;
+    tig_window_screen_size(&(window_data.rect.width), &(window_data.rect.height));
+
     combat_ui_ap_bar_loading_indicator_frame.x = window_data.rect.x + window_data.rect.width - art_frame_data.width - 2;
     combat_ui_ap_bar_loading_indicator_frame.y = window_data.rect.y + art_frame_data.height + 2;
 

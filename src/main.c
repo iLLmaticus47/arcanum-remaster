@@ -229,6 +229,44 @@ int main(int argc, char** argv)
         }
     }
 
+    // REMASTER: Interface scaling. The configured resolution is the world
+    // view; the interface gets its own, smaller space so it is magnified more
+    // than the world (bigger, readable text without shrinking the world).
+    // By default the original 800x600 interface fills the screen height.
+    //   -uiscale:<percent>  interface magnification relative to the world
+    //   -nouiscale          draw everything at one scale (as before)
+    init_info.world_width = 0;
+    init_info.world_height = 0;
+    if (strstr(lpCmdLine, "-nouiscale") == NULL && init_info.height > 600) {
+        int world_width = init_info.width;
+        int world_height = init_info.height;
+        int ui_height = 600;
+
+        pch = strstr(lpCmdLine, "-uiscale:");
+        if (pch != NULL) {
+            value = atoi(pch + 9);
+            if (value >= 100) {
+                ui_height = world_height * 100 / value;
+            }
+        }
+
+        if (ui_height < 600) {
+            ui_height = 600;
+        }
+
+        if (ui_height < world_height) {
+            init_info.world_width = world_width;
+            init_info.world_height = world_height;
+            init_info.height = ui_height;
+            init_info.width = (world_width * ui_height + world_height / 2) / world_height;
+            if (init_info.width < 800) {
+                // Narrower than 4:3; keep the interface at least 800 wide.
+                init_info.width = 800;
+                init_info.height = (world_height * 800 + world_width / 2) / world_width;
+            }
+        }
+    }
+
     // Specify window name.
     init_info.flags |= TIG_INITIALIZE_SET_WINDOW_NAME;
     init_info.window_name = "Arcanum: Of Steamworks & Magick Obscura - Community Edition";
@@ -241,8 +279,15 @@ int main(int argc, char** argv)
     screenshotter.field_4 = 0;
     tig_video_screenshot_set_settings(&screenshotter);
 
-    intgame_set_iso_window_width(init_info.width);
-    intgame_set_iso_window_height(init_info.height);
+    // REMASTER: With interface scaling the world window keeps the configured
+    // resolution and lives on the world layer.
+    if (init_info.world_width > 0) {
+        intgame_set_iso_window_width(init_info.world_width);
+        intgame_set_iso_window_height(init_info.world_height);
+    } else {
+        intgame_set_iso_window_width(init_info.width);
+        intgame_set_iso_window_height(init_info.height);
+    }
     if (!intgame_create_iso_window(&(game_init_info.iso_window_handle))) {
         tig_exit();
         return EXIT_SUCCESS; // FIXME: Should be `EXIT_FAILURE`.
@@ -654,6 +699,8 @@ void main_loop(void)
                                 break;
                             case SDL_SCANCODE_X:
                                 tig_mouse_get_state(&mouse_state);
+                                // REMASTER: Mouse is in interface space.
+                                tig_window_screen_to_world(&(mouse_state.x), &(mouse_state.y));
                                 location_at(mouse_state.x, mouse_state.y, &mouse_loc);
                                 snprintf(mouse_state_str, sizeof(mouse_state_str),
                                     "x: %d, y: %d",

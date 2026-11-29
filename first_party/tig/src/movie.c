@@ -108,6 +108,9 @@ int tig_movie_play(const char* path, TigMovieFlags movie_flags, int sound_track)
         tig_video_fade(0, 64, 3.0f, 0);
     }
 
+    // REMASTER: Movies take over the whole screen; hide the world layer.
+    tig_video_world_suppress(true);
+
     // Reset to black.
     tig_video_fill(NULL, tig_color_make(0, 0, 0));
     tig_video_flip();
@@ -160,6 +163,8 @@ int tig_movie_play(const char* path, TigMovieFlags movie_flags, int sound_track)
         tig_video_fill(NULL, tig_color_make(0, 0, 0));
         tig_video_flip();
     }
+
+    tig_video_world_suppress(false);
 
     return TIG_OK;
 }

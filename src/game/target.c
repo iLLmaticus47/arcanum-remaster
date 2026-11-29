@@ -249,6 +249,10 @@ void target_descriptor_set_obj(TargetDescriptor* td, int64_t obj)
  */
 bool target_pick_at_screen_xy(int x, int y, TargetDescriptor* td, bool fullscreen)
 {
+    // REMASTER: Screen (mouse) coordinates are in interface space; the world
+    // works in world pixels.
+    tig_window_screen_to_world(&x, &y);
+
     if (x < target_iso_content_rect.x
         || x >= target_iso_content_rect.x + target_iso_content_rect.width
         || y < target_iso_content_rect.y
@@ -427,6 +431,9 @@ bool target_pick_at_screen_xy_ex(int x, int y, TargetDescriptor* td, uint64_t tg
 {
     uint64_t old_tgt;
     bool rc;
+
+    // REMASTER: See `target_pick_at_screen_xy`.
+    tig_window_screen_to_world(&x, &y);
 
     x -= target_iso_content_rect.x;
     if (!fullscreen) {

@@ -37,6 +37,12 @@ bool li_init(GameInitInfo* init_info)
         return false;
     }
 
+    // REMASTER: The indicator is drawn straight to the screen, which is the
+    // interface space.
+    window_data.rect.x = 0;
+    window_data.rect.y = 0;
+    tig_window_screen_size(&(window_data.rect.width), &(window_data.rect.height));
+
     vb_create_info.width = art_frame_data.width;
     vb_create_info.height = art_frame_data.height;
     vb_create_info.flags = TIG_VIDEO_BUFFER_CREATE_COLOR_KEY | TIG_VIDEO_BUFFER_CREATE_VIDEO_MEMORY;

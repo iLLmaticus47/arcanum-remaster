@@ -378,6 +378,9 @@ bool follower_ui_init(GameInitInfo* init_info)
         return false;
     }
 
+    // REMASTER: Decide the layout from the interface space.
+    tig_window_screen_size(&(window_data.rect.width), &(window_data.rect.height));
+
     // Force compact layout for wide-screen resolutions.
     if (window_data.rect.width - 800 >= FOLLOWER_UI_WIDESCREEN_EXTRA_WIDTH_THRESHOLD) {
         for (index = FOLLOWER_UI_SLOTS; index < FOLLOWER_UI_BUTTON_COUNT; index++) {

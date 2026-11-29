@@ -1190,9 +1190,10 @@ void iso_interface_create(tig_window_handle_t window_handle)
     intgame_pc_lens_dst_rect = intgame_pc_lens_normal_dst_frame;
 
     // CE: These adjustments should be on par with `intgame_toggle_interface`.
-    intgame_pc_lens_dst_rect.x = (800 - intgame_pc_lens_dst_rect.width) / 2;
-    intgame_pc_lens_dst_rect.y = (600 - intgame_pc_lens_dst_rect.height) / 2;
-    hrp_apply(&intgame_pc_lens_dst_rect, GRAVITY_CENTER_HORIZONTAL | GRAVITY_CENTER_VERTICAL);
+    // REMASTER: The lens copies the middle of the world view (where the PC
+    // is), so center it in the world window, not in interface space.
+    intgame_pc_lens_dst_rect.x = (intgame_iso_window_width - intgame_pc_lens_dst_rect.width) / 2;
+    intgame_pc_lens_dst_rect.y = (intgame_iso_window_height - intgame_pc_lens_dst_rect.height) / 2;
 
     dword_64C52C = window_handle;
     dword_64C6B0 = 1;
@@ -2773,6 +2774,8 @@ void intgame_process_event(TigMessage* msg)
                             sub_4B4320(pc_obj);
 
                             tig_mouse_get_state(&mouse_state);
+                            // REMASTER: Mouse is in interface space.
+                            tig_window_screen_to_world(&(mouse_state.x), &(mouse_state.y));
                             if (location_at(mouse_state.x, mouse_state.y, &loc)
                                 && sub_5517A0(msg)) {
                                 int64_t pc_loc;
@@ -8461,7 +8464,8 @@ bool intgame_create_iso_window(tig_window_handle_t* window_handle_ptr)
 {
     TigWindowData window_data;
 
-    window_data.flags = intgame_iso_window_flags | TIG_WINDOW_ALWAYS_ON_BOTTOM | TIG_WINDOW_VIDEO_MEMORY;
+    // REMASTER: The iso view is the world window (see `TIG_WINDOW_WORLD`).
+    window_data.flags = intgame_iso_window_flags | TIG_WINDOW_ALWAYS_ON_BOTTOM | TIG_WINDOW_VIDEO_MEMORY | TIG_WINDOW_WORLD;
     window_data.rect.x = 0;
     window_data.rect.y = 0;
     window_data.rect.width = intgame_iso_window_width;
@@ -8517,9 +8521,9 @@ void intgame_toggle_interface(void)
 
         if (intgame_compact_interface) {
             intgame_pc_lens_dst_rect = intgame_pc_lens_fullscreen_dst_frame;
-            intgame_pc_lens_dst_rect.x = (800 - intgame_pc_lens_dst_rect.width) / 2;
-            intgame_pc_lens_dst_rect.y = (600 - intgame_pc_lens_dst_rect.height) / 2;
-            hrp_apply(&intgame_pc_lens_dst_rect, GRAVITY_CENTER_HORIZONTAL | GRAVITY_CENTER_VERTICAL);
+            // REMASTER: Center in the world window (see `intgame_iso_interface_create`).
+            intgame_pc_lens_dst_rect.x = (intgame_iso_window_width - intgame_pc_lens_dst_rect.width) / 2;
+            intgame_pc_lens_dst_rect.y = (intgame_iso_window_height - intgame_pc_lens_dst_rect.height) / 2;
 
             for (index = 0; index < 2; index++) {
                 tig_window_hide(dword_64C4F8[index]);
@@ -8531,9 +8535,9 @@ void intgame_toggle_interface(void)
             compact_ui_create();
         } else {
             intgame_pc_lens_dst_rect = intgame_pc_lens_normal_dst_frame;
-            intgame_pc_lens_dst_rect.x = (800 - intgame_pc_lens_dst_rect.width) / 2;
-            intgame_pc_lens_dst_rect.y = (600 - intgame_pc_lens_dst_rect.height) / 2;
-            hrp_apply(&intgame_pc_lens_dst_rect, GRAVITY_CENTER_HORIZONTAL | GRAVITY_CENTER_VERTICAL);
+            // REMASTER: Center in the world window (see `intgame_iso_interface_create`).
+            intgame_pc_lens_dst_rect.x = (intgame_iso_window_width - intgame_pc_lens_dst_rect.width) / 2;
+            intgame_pc_lens_dst_rect.y = (intgame_iso_window_height - intgame_pc_lens_dst_rect.height) / 2;
 
             gamelib_resize(&resize_info);
             gameuilib_resize(&resize_info);

@@ -32,6 +32,19 @@ typedef struct TigVideoState {
     SDL_Texture* texture;
     SDL_Surface* surface;
     int fps;
+
+    // REMASTER: Layered rendering (see `TigInitInfo::world_width`). The
+    // `surface`/`texture` pair above becomes the interface layer (with alpha,
+    // transparent where no interface window covers the world).
+    bool layered;
+    int ui_width;
+    int ui_height;
+    int world_width;
+    int world_height;
+    SDL_Texture* world_texture;
+    TigVideoBuffer* world_buffer;
+    bool world_visible;
+    int world_suppressed;
 } TigVideoState;
 
 typedef struct TigFadeState {
@@ -241,6 +254,27 @@ int tig_video_flip(void)
     SDL_UpdateTexture(tig_video_state.texture, NULL, tig_video_state.surface->pixels, tig_video_state.surface->pitch);
 
     SDL_RenderClear(tig_video_state.renderer);
+
+    // REMASTER: Draw the world layer first, stretched to the whole screen
+    // from its own resolution, then the interface layer on top of it.
+    if (tig_video_state.layered
+        && tig_video_state.world_buffer != NULL
+        && tig_video_state.world_visible
+        && tig_video_state.world_suppressed == 0) {
+        SDL_FRect dst;
+
+        SDL_UpdateTexture(tig_video_state.world_texture,
+            NULL,
+            tig_video_state.world_buffer->surface->pixels,
+            tig_video_state.world_buffer->surface->pitch);
+
+        dst.x = 0.0f;
+        dst.y = 0.0f;
+        dst.w = (float)tig_video_state.ui_width;
+        dst.h = (float)tig_video_state.ui_height;
+        SDL_RenderTexture(tig_video_state.renderer, tig_video_state.world_texture, NULL, &dst);
+    }
+
     SDL_RenderTexture(tig_video_state.renderer, tig_video_state.texture, NULL, NULL);
 
     if (tig_fade_state.enabled) {
@@ -1229,8 +1263,14 @@ bool tig_video_window_create(TigInitInfo* init_info)
 
     float scale = SDL_GetDisplayContentScale(SDL_GetPrimaryDisplay());
 
-    int window_width = (int)(init_info->width * scale);
-    int window_height = (int)(init_info->height * scale);
+    // REMASTER: With layered rendering the window keeps the size of the world
+    // view (as before); the interface space is smaller, i.e. magnified more.
+    bool layered = init_info->world_width > 0 && init_info->world_height > 0;
+    int base_width = layered ? init_info->world_width : init_info->width;
+    int base_height = layered ? init_info->world_height : init_info->height;
+
+    int window_width = (int)(base_width * scale);
+    int window_height = (int)(base_height * scale);
 
 #if SDL_PLATFORM_ANDROID || SDL_PLATFORM_IOS
     SDL_Rect display_bounds;
@@ -1290,7 +1330,13 @@ bool tig_video_window_create(TigInitInfo* init_info)
         return false;
     }
 
-    SDL_Texture* texture = SDL_CreateTexture(renderer, SDL_PIXELFORMAT_XRGB8888, SDL_TEXTUREACCESS_STREAMING, init_info->width, init_info->height);
+    // REMASTER: In layered mode the interface layer needs alpha so the world
+    // shows through wherever no interface window is drawn.
+    SDL_Texture* texture = SDL_CreateTexture(renderer,
+        layered ? SDL_PIXELFORMAT_ARGB8888 : SDL_PIXELFORMAT_XRGB8888,
+        SDL_TEXTUREACCESS_STREAMING,
+        init_info->width,
+        init_info->height);
     if (texture == NULL) {
         SDL_DestroyRenderer(renderer);
         SDL_DestroyWindow(window);
@@ -1303,6 +1349,36 @@ bool tig_video_window_create(TigInitInfo* init_info)
     // smoothing only their edges, so text stays crisp at any factor.
     if (!SDL_SetTextureScaleMode(texture, SDL_SCALEMODE_PIXELART)) {
         SDL_SetTextureScaleMode(texture, SDL_SCALEMODE_LINEAR);
+    }
+
+    if (layered) {
+        SDL_SetTextureBlendMode(texture, SDL_BLENDMODE_BLEND);
+
+        SDL_Texture* world_texture = SDL_CreateTexture(renderer,
+            SDL_PIXELFORMAT_XRGB8888,
+            SDL_TEXTUREACCESS_STREAMING,
+            init_info->world_width,
+            init_info->world_height);
+        if (world_texture == NULL) {
+            SDL_DestroyTexture(texture);
+            SDL_DestroyRenderer(renderer);
+            SDL_DestroyWindow(window);
+            return false;
+        }
+
+        if (!SDL_SetTextureScaleMode(world_texture, SDL_SCALEMODE_PIXELART)) {
+            SDL_SetTextureScaleMode(world_texture, SDL_SCALEMODE_LINEAR);
+        }
+
+        tig_video_state.layered = true;
+        tig_video_state.ui_width = init_info->width;
+        tig_video_state.ui_height = init_info->height;
+        tig_video_state.world_width = init_info->world_width;
+        tig_video_state.world_height = init_info->world_height;
+        tig_video_state.world_texture = world_texture;
+        tig_video_state.world_buffer = NULL;
+        tig_video_state.world_visible = false;
+        tig_video_state.world_suppressed = 0;
     }
 
     SDL_PropertiesID texture_props = SDL_GetTextureProperties(texture);
@@ -1342,6 +1418,13 @@ void tig_video_window_destroy(void)
         tig_video_state.texture = NULL;
     }
 
+    if (tig_video_state.world_texture != NULL) {
+        SDL_DestroyTexture(tig_video_state.world_texture);
+        tig_video_state.world_texture = NULL;
+    }
+    tig_video_state.layered = false;
+    tig_video_state.world_buffer = NULL;
+
     if (tig_video_state.renderer != NULL) {
         SDL_DestroyRenderer(tig_video_state.renderer);
         tig_video_state.renderer = NULL;
@@ -1350,6 +1433,41 @@ void tig_video_window_destroy(void)
     if (tig_video_state.window != NULL) {
         SDL_DestroyWindow(tig_video_state.window);
         tig_video_state.window = NULL;
+    }
+}
+
+// REMASTER: World layer control (layered rendering only).
+
+bool tig_video_is_layered(void)
+{
+    return tig_video_state.layered;
+}
+
+void tig_video_world_size(int* width_ptr, int* height_ptr)
+{
+    *width_ptr = tig_video_state.world_width;
+    *height_ptr = tig_video_state.world_height;
+}
+
+// Sets the video buffer shown on the world layer (the world window's buffer).
+void tig_video_world_buffer_set(TigVideoBuffer* video_buffer)
+{
+    tig_video_state.world_buffer = video_buffer;
+}
+
+void tig_video_world_visible_set(bool visible)
+{
+    tig_video_state.world_visible = visible;
+}
+
+// Hides the world layer while something takes over the whole screen
+// (e.g. movies). Calls nest.
+void tig_video_world_suppress(bool suppress)
+{
+    if (suppress) {
+        tig_video_state.world_suppressed++;
+    } else if (tig_video_state.world_suppressed > 0) {
+        tig_video_state.world_suppressed--;
     }
 }
 
@@ -1362,7 +1480,10 @@ bool sub_524830(void)
     Uint32 b;
     Uint32 a;
 
-    if (!SDL_GetMasksForPixelFormat(tig_video_state.surface->format, &bpp, &r, &g, &b, &a)) {
+    // REMASTER: Colors are always built for XRGB8888, the format of every
+    // video buffer. The screen surface itself is ARGB8888 in layered mode, but
+    // game colors (and color keys) must not carry alpha bits.
+    if (!SDL_GetMasksForPixelFormat(SDL_PIXELFORMAT_XRGB8888, &bpp, &r, &g, &b, &a)) {
         return false;
     }
 
@@ -1394,6 +1515,38 @@ int tig_video_screenshot_make_internal(int key)
 
     if (index == INT_MAX) {
         return TIG_ERR_IO;
+    }
+
+    // REMASTER: In layered mode the screen surface only holds the interface;
+    // compose the world and the interface the same way the screen shows them.
+    if (tig_video_state.layered
+        && tig_video_state.world_buffer != NULL
+        && tig_video_state.world_visible
+        && tig_video_state.world_suppressed == 0) {
+        SDL_Surface* composite = SDL_CreateSurface(tig_video_state.world_width,
+            tig_video_state.world_height,
+            SDL_PIXELFORMAT_XRGB8888);
+        if (composite == NULL) {
+            return TIG_ERR_GENERIC;
+        }
+
+        SDL_BlendMode old_blend_mode = SDL_BLENDMODE_NONE;
+
+        SDL_BlitSurface(tig_video_state.world_buffer->surface, NULL, composite, NULL);
+        SDL_GetSurfaceBlendMode(tig_video_state.surface, &old_blend_mode);
+        SDL_SetSurfaceBlendMode(tig_video_state.surface, SDL_BLENDMODE_BLEND);
+        SDL_BlitSurfaceScaled(tig_video_state.surface, NULL, composite, NULL, SDL_SCALEMODE_LINEAR);
+        SDL_SetSurfaceBlendMode(tig_video_state.surface, old_blend_mode);
+
+        rect.x = 0;
+        rect.y = 0;
+        rect.width = composite->w;
+        rect.height = composite->h;
+
+        rc = tig_video_buffer_data_to_bmp(composite, &rect, path);
+        SDL_DestroySurface(composite);
+
+        return rc;
     }
 
     rect.x = 0;

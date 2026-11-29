@@ -23,6 +23,11 @@ typedef unsigned int TigWindowFlags;
 #define TIG_WINDOW_RENDER_TARGET 0x0040
 #define TIG_WINDOW_ALWAYS_ON_BOTTOM 0x0080
 
+// REMASTER: The window shows the game world. Its frame and contents use world
+// pixels (see `TigInitInfo::world_width`) and it is drawn on the world layer,
+// below every interface window, instead of being composed into the screen.
+#define TIG_WINDOW_WORLD 0x0100
+
 typedef bool (*TigWindowMessageFilterFunc)(TigMessage* msg);
 
 typedef struct TigWindowData {
@@ -122,6 +127,13 @@ bool tig_window_is_hidden(tig_window_handle_t window_handle);
 int tig_window_vbid_get(tig_window_handle_t window_handle, TigVideoBuffer** video_buffer_ptr);
 int tig_window_modal_dialog(TigWindowModalDialogInfo* modal_info, TigWindowModalDialogChoice* choice_ptr);
 int tig_window_move(tig_window_handle_t window_handle, int x, int y);
+
+// REMASTER: Size of the interface (screen) space.
+void tig_window_screen_size(int* width_ptr, int* height_ptr);
+
+// REMASTER: Converts a point in interface space (mouse, window frames) to
+// world pixels. Identity when layered rendering is off.
+void tig_window_screen_to_world(int* x_ptr, int* y_ptr);
 
 #ifdef __cplusplus
 }

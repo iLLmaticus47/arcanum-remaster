@@ -25,6 +25,12 @@ You must own Arcanum to play. This repository contains no game data.
   `tig_window_move` moved a window but not its buttons, and only redrew hidden windows.
 - Sharper image when the game is stretched to the screen: pixel-art scaling instead of
   linear filtering, so the bitmap fonts stay readable at non-integer factors (e.g. 1.5x).
+- Interface scaling: the world and the interface are drawn on separate layers, each stretched
+  to the screen from its own resolution. The configured resolution (e.g. 1280x720) is the
+  world view; by default the interface is magnified so the original 800x600 layout fills the
+  screen height (20% larger than the world at 1280x720). `-uiscale:<percent>` sets the
+  interface magnification relative to the world, `-nouiscale` turns the feature off.
+  F12 screenshots contain both layers.
 - Test mode `-roundtrip:<dst slot>:<save>`: loads a save, writes it back and exits.
 - Developer switch `-autoload:<save>` (must be last): loads a save straight from the main menu.
 

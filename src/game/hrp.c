@@ -3,24 +3,23 @@
 static int hrp_iso_window_width;
 static int hrp_iso_window_height;
 
+// REMASTER: Interface layout uses the interface (screen) space, which differs
+// from the world window size when interface scaling is on. Without scaling the
+// two are the same, so this matches the previous behaviour.
 bool hrp_init(GameInitInfo* init_info)
 {
-    TigWindowData window_data;
+    (void)init_info;
 
-    if (tig_window_data(init_info->iso_window_handle, &window_data) != TIG_OK) {
-        return false;
-    }
-
-    hrp_iso_window_width = window_data.rect.width;
-    hrp_iso_window_height = window_data.rect.height;
+    tig_window_screen_size(&hrp_iso_window_width, &hrp_iso_window_height);
 
     return true;
 }
 
 void hrp_resize(GameResizeInfo* resize_info)
 {
-    hrp_iso_window_width = resize_info->window_rect.width;
-    hrp_iso_window_height = resize_info->window_rect.height;
+    (void)resize_info;
+
+    tig_window_screen_size(&hrp_iso_window_width, &hrp_iso_window_height);
 }
 
 void hrp_apply(TigRect* rect, Gravity gravity)

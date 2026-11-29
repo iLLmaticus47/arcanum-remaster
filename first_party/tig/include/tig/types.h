@@ -124,6 +124,14 @@ typedef struct TigInitInfo {
     unsigned int texture_width;
     unsigned int texture_height;
     const char* window_name;
+
+    // REMASTER: Layered rendering. When non-zero, `width` x `height` is the
+    // interface (UI) space that all windows, buttons and the mouse use, while
+    // windows flagged `TIG_WINDOW_WORLD` (the game world) are drawn at
+    // `world_width` x `world_height`. Both layers are stretched to the screen
+    // separately, so the interface can be magnified more than the world.
+    int world_width;
+    int world_height;
 } TigInitInfo;
 
 #ifdef __cplusplus

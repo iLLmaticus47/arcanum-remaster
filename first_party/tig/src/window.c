@@ -114,6 +114,30 @@ static TigRectListNode* tig_window_dirty_rects;
 // 0x60F130
 static tig_font_handle_t tig_window_modal_dialog_font;
 
+// REMASTER: World layer size (0 when layered rendering is off).
+static int tig_window_world_width;
+static int tig_window_world_height;
+
+// REMASTER: Whether `win` lives on the separate world layer.
+static bool tig_window_is_world(TigWindow* win)
+{
+    return (win->flags & TIG_WINDOW_WORLD) != 0 && tig_window_world_width > 0;
+}
+
+void tig_window_screen_size(int* width_ptr, int* height_ptr)
+{
+    *width_ptr = tig_window_screen_rect.width;
+    *height_ptr = tig_window_screen_rect.height;
+}
+
+void tig_window_screen_to_world(int* x_ptr, int* y_ptr)
+{
+    if (tig_window_world_width > 0) {
+        *x_ptr = (int)((int64_t)*x_ptr * tig_window_world_width / tig_window_screen_rect.width);
+        *y_ptr = (int)((int64_t)*y_ptr * tig_window_world_height / tig_window_screen_rect.height);
+    }
+}
+
 // 0x51CAD0
 int tig_window_init(TigInitInfo* init_info)
 {
@@ -126,6 +150,14 @@ int tig_window_init(TigInitInfo* init_info)
     tig_window_screen_rect.y = 0;
     tig_window_screen_rect.width = init_info->width;
     tig_window_screen_rect.height = init_info->height;
+
+    if (init_info->world_width > 0 && init_info->world_height > 0) {
+        tig_window_world_width = init_info->world_width;
+        tig_window_world_height = init_info->world_height;
+    } else {
+        tig_window_world_width = 0;
+        tig_window_world_height = 0;
+    }
 
     for (index = 0; index < TIG_WINDOW_MAX; index++) {
         windows[index].usage = TIG_WINDOW_USAGE_FREE;
@@ -236,6 +268,12 @@ int tig_window_create(TigWindowData* window_data, tig_window_handle_t* window_ha
     *window_handle_ptr = tig_window_index_to_handle(window_index);
     push_window_stack(*window_handle_ptr);
 
+    // REMASTER: The world window's buffer is shown on the world layer.
+    if (tig_window_is_world(win)) {
+        tig_video_world_buffer_set(win->video_buffer);
+        tig_video_world_visible_set((win->flags & TIG_WINDOW_HIDDEN) == 0);
+    }
+
     if ((win->flags & TIG_WINDOW_HIDDEN) == 0) {
         tig_window_invalidate_rect(&(win->frame));
     }
@@ -271,6 +309,11 @@ int tig_window_destroy(tig_window_handle_t window_handle)
 
     if ((win->flags & TIG_WINDOW_HIDDEN) == 0) {
         tig_window_invalidate_rect(&(win->frame));
+    }
+
+    if (tig_window_is_world(win)) {
+        tig_video_world_buffer_set(NULL);
+        tig_video_world_visible_set(false);
     }
 
     tig_video_buffer_destroy(win->video_buffer);
@@ -462,7 +505,9 @@ void sub_51D050(TigRect* src_rect, TigVideoBuffer* dst_video_buffer, int dx, int
         unsigned int window_index = tig_window_handle_to_index(window_handle);
         TigWindow* win = &(windows[window_index]);
 
-        if ((win->flags & TIG_WINDOW_HIDDEN) == 0) {
+        // REMASTER: World windows are drawn on their own layer, below the
+        // screen surface; leave their area transparent here.
+        if ((win->flags & TIG_WINDOW_HIDDEN) == 0 && !tig_window_is_world(win)) {
             TigRectListNode* curr = head;
             TigRectListNode* prev = NULL;
 
@@ -1344,16 +1389,25 @@ int tig_window_get_at_position(int x, int y, tig_window_handle_t* window_handle_
     unsigned int color;
 
     for (index = tig_window_num_windows - 1; index >= 0; index--) {
+        int wx = x;
+        int wy = y;
+
         window_handle = tig_window_stack[index];
         window_index = tig_window_handle_to_index(window_handle);
         win = &(windows[window_index]);
+
+        // REMASTER: World window frames are in world pixels.
+        if (tig_window_is_world(win)) {
+            tig_window_screen_to_world(&wx, &wy);
+        }
+
         if ((win->flags & TIG_WINDOW_HIDDEN) == 0
-            && x >= win->frame.x
-            && y >= win->frame.y
-            && x <= win->frame.x + win->frame.width
-            && y <= win->frame.y + win->frame.height) {
+            && wx >= win->frame.x
+            && wy >= win->frame.y
+            && wx <= win->frame.x + win->frame.width
+            && wy <= win->frame.y + win->frame.height) {
             if ((win->flags & TIG_WINDOW_TRANSPARENT) != 0) {
-                if (tig_video_buffer_get_pixel_color(win->video_buffer, x - win->frame.x, y - win->frame.y, &color) == TIG_OK
+                if (tig_video_buffer_get_pixel_color(win->video_buffer, wx - win->frame.x, wy - win->frame.y, &color) == TIG_OK
                     && color == win->color_key) {
                     continue;
                 }
@@ -1455,6 +1509,10 @@ int tig_window_show(tig_window_handle_t window_handle)
     win->flags &= ~TIG_WINDOW_HIDDEN;
     tig_window_invalidate_rect(&(win->frame));
 
+    if (tig_window_is_world(win)) {
+        tig_video_world_visible_set(true);
+    }
+
     for (index = 0; index < win->num_buttons; index++) {
         tig_button_show_force(win->buttons[index]);
     }
@@ -1473,6 +1531,10 @@ int tig_window_hide(tig_window_handle_t window_handle)
     win = &(windows[window_index]);
     win->flags |= TIG_WINDOW_HIDDEN;
     tig_window_invalidate_rect(&(win->frame));
+
+    if (tig_window_is_world(win)) {
+        tig_video_world_visible_set(false);
+    }
 
     for (index = 0; index < win->num_buttons; index++) {
         tig_button_hide_force(win->buttons[index]);
