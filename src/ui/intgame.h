@@ -133,6 +133,9 @@ void intgame_message_window_display_defense(int64_t obj);
 // REMASTER: Item tooltip next to the cursor (inventory, loot, barter).
 void intgame_item_tooltip_show(int64_t pc_obj, int64_t item_obj, int x, int y);
 void intgame_item_tooltip_hide(void);
+
+// REMASTER: Animates shimmering divine item names; call every frame.
+void intgame_shimmer_update(void);
 void intgame_toggle_primary_button(UiPrimaryButton btn, bool on);
 void intgame_set_map_button(UiPrimaryButton btn);
 void sub_556E60(void);

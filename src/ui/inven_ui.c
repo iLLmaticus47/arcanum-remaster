@@ -8,6 +8,7 @@
 #include "game/gsound.h"
 #include "game/hrp.h"
 #include "game/item.h"
+#include "game/rarity.h"
 #include "game/mes.h"
 #include "game/mp_utils.h"
 #include "game/multiplayer.h"
@@ -3814,6 +3815,18 @@ void sub_578330(int64_t a1, int64_t a2)
 
     if (dword_6810FC) {
         dword_681440 = 0;
+        return;
+    }
+
+    // REMASTER: Divine items are priceless: no merchant can buy them and none
+    // are for sale. A price of 0 makes the barter screen refuse the trade.
+    if (rarity_get(a1) == ITEM_RARITY_DIVINE) {
+        dword_681440 = 0;
+        SDL_strlcpy(byte_68241C,
+            a2 == inven_ui_pc_obj
+                ? "This is priceless. No merchant could ever pay what it is worth."
+                : "This is priceless. It is not for sale.",
+            sizeof(byte_68241C));
         return;
     }
 

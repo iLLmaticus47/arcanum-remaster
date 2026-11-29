@@ -498,6 +498,7 @@ void main_loop(void)
         tig_ping();
         gamelib_ping();
         iso_redraw();
+        intgame_shimmer_update(); // REMASTER: shimmering divine item names
         tig_window_display();
 
         pc_obj = player_get_local_pc_obj();

@@ -843,6 +843,40 @@ static tig_font_handle_t intgame_flare12_gray_font;
 // message box (morph15) and the tier line of the tooltip (flare12).
 static tig_font_handle_t intgame_rarity_morph15_fonts[ITEM_RARITY_COUNT];
 static tig_font_handle_t intgame_rarity_flare12_fonts[ITEM_RARITY_COUNT];
+
+// REMASTER: Shimmering text for divine items. The text is redrawn character
+// by character in shades from deep orange to pale gold while a bright band
+// sweeps across it.
+#define SHIMMER_SHADES 12
+#define SHIMMER_PERIOD_MS 1600
+#define SHIMMER_FRAME_MS 50
+#define SHIMMER_BAND 22
+#define SHIMMER_MAX_TEXT 127
+
+typedef enum IntgameShimmerSlot {
+    SHIMMER_SLOT_MESSAGE,
+    SHIMMER_SLOT_TOOLTIP,
+    SHIMMER_SLOT_COUNT,
+} IntgameShimmerSlot;
+
+typedef struct IntgameShimmer {
+    bool active;
+    tig_window_handle_t window_handle;
+    TigRect rect;
+    char text[SHIMMER_MAX_TEXT + 1];
+    int len;
+    int char_x[SHIMMER_MAX_TEXT + 1];
+    tig_font_handle_t* fonts;
+    tig_color_t background_color;
+} IntgameShimmer;
+
+static tig_font_handle_t intgame_shimmer_morph15_fonts[SHIMMER_SHADES];
+static tig_font_handle_t intgame_shimmer_flare12_fonts[SHIMMER_SHADES];
+static IntgameShimmer intgame_shimmers[SHIMMER_SLOT_COUNT];
+static tig_timestamp_t intgame_shimmer_last_frame;
+static void intgame_shimmer_start(IntgameShimmerSlot slot, tig_window_handle_t window_handle, int x, int y, const char* text, tig_font_handle_t* fonts, tig_color_t background_color);
+static void intgame_shimmer_stop(IntgameShimmerSlot slot);
+static void intgame_shimmer_draw(IntgameShimmerSlot slot);
 static tig_window_handle_t intgame_item_tooltip_window = TIG_WINDOW_HANDLE_INVALID;
 static int64_t intgame_item_tooltip_obj = OBJ_HANDLE_NULL;
 
@@ -1035,17 +1069,36 @@ bool intgame_init(GameInitInfo* init_info)
     tig_font_create(&font, &intgame_flare12_gray_font);
 
     // REMASTER: Rarity colors: common white, rare green, epic purple,
-    // legendary gold, divine celestial blue.
+    // legendary gold, divine orange (and shimmering, see below).
     {
         static const int rarity_colors[ITEM_RARITY_COUNT][3] = {
             { 255, 255, 255 },
             { 255, 255, 255 },
             { 80, 220, 80 },
             { 190, 110, 255 },
-            { 255, 190, 40 },
-            { 120, 225, 255 },
+            { 255, 210, 60 },
+            { 255, 130, 0 },
         };
         int rarity;
+        int shade;
+
+        // Shimmer shades: deep orange to pale gold.
+        for (shade = 0; shade < SHIMMER_SHADES; shade++) {
+            int r = 235 + (255 - 235) * shade / (SHIMMER_SHADES - 1);
+            int g = 100 + (240 - 100) * shade / (SHIMMER_SHADES - 1);
+            int b = 0 + (190 - 0) * shade / (SHIMMER_SHADES - 1);
+
+            font.flags = 0;
+            tig_art_interface_id_create(27, 0, 0, 0, &(font.art_id));
+            font.str = NULL;
+            font.color = tig_color_make(r, g, b);
+            tig_font_create(&font, &(intgame_shimmer_morph15_fonts[shade]));
+
+            font.flags = 0;
+            tig_art_interface_id_create(229, 0, 0, 0, &(font.art_id));
+            font.str = NULL;
+            tig_font_create(&font, &(intgame_shimmer_flare12_fonts[shade]));
+        }
 
         for (rarity = 0; rarity < ITEM_RARITY_COUNT; rarity++) {
             font.flags = 0;
@@ -1174,10 +1227,19 @@ void intgame_exit(void)
     tig_font_destroy(intgame_flare12_gray_font);
     {
         int rarity;
+        int shade;
+
+        intgame_shimmer_stop(SHIMMER_SLOT_MESSAGE);
+        intgame_shimmer_stop(SHIMMER_SLOT_TOOLTIP);
 
         for (rarity = 0; rarity < ITEM_RARITY_COUNT; rarity++) {
             tig_font_destroy(intgame_rarity_morph15_fonts[rarity]);
             tig_font_destroy(intgame_rarity_flare12_fonts[rarity]);
+        }
+
+        for (shade = 0; shade < SHIMMER_SHADES; shade++) {
+            tig_font_destroy(intgame_shimmer_morph15_fonts[shade]);
+            tig_font_destroy(intgame_shimmer_flare12_fonts[shade]);
         }
     }
     tig_font_destroy(intgame_flare12_blue_font);
@@ -4265,6 +4327,9 @@ void intgame_message_window_clear_internal(void)
         return;
     }
 
+    // REMASTER: A new message replaces a shimmering divine item name.
+    intgame_shimmer_stop(SHIMMER_SLOT_MESSAGE);
+
     if (intgame_is_compact_interface()) {
         compact_ui_message_window_acquire();
         compact_ui_message_window_release();
@@ -4350,6 +4415,16 @@ bool intgame_message_window_write_text(tig_window_handle_t window_handle, char* 
 
     text_rect.width = font_desc.width;
     text_rect.height = font_desc.height;
+
+    // REMASTER: Anything written over a shimmering name ends the shimmer.
+    if (intgame_shimmers[SHIMMER_SLOT_MESSAGE].active
+        && intgame_shimmers[SHIMMER_SLOT_MESSAGE].window_handle == window_handle) {
+        TigRect overlap;
+
+        if (tig_rect_intersection(&text_rect, &(intgame_shimmers[SHIMMER_SLOT_MESSAGE].rect), &overlap) == TIG_OK) {
+            intgame_shimmer_stop(SHIMMER_SLOT_MESSAGE);
+        }
+    }
 
     if (intgame_is_compact_interface()) {
         if (str[0] == '\0') {
@@ -7119,6 +7194,19 @@ void intgame_examine_item(int64_t pc_obj, int64_t item_obj, char* str)
             &stru_5C70C8,
             intgame_rarity_morph15_fonts[rarity_get(item_obj)],
             MSG_TEXT_HALIGN_LEFT);
+
+        // REMASTER: Divine names shimmer (static orange in compact mode).
+        if (rarity_get(item_obj) == ITEM_RARITY_DIVINE
+            && intgame_iso_window_type == ROTWIN_TYPE_MSG
+            && !intgame_is_compact_interface()) {
+            intgame_shimmer_start(SHIMMER_SLOT_MESSAGE,
+                intgame_rotwin_text_frame[intgame_iso_window_type].window_handle,
+                stru_5C70C8.x,
+                stru_5C70C8.y,
+                str,
+                intgame_shimmer_morph15_fonts,
+                tig_color_make(0, 0, 0));
+        }
     } else if ((obj_field_int32_get(item_obj, OBJ_F_ITEM_FLAGS) & OIF_HEXED) != 0
         && is_identified) {
         intgame_message_window_write_text(intgame_rotwin_text_frame[intgame_iso_window_type].window_handle,
@@ -7366,6 +7454,143 @@ void intgame_examine_item(int64_t pc_obj, int64_t item_obj, char* str)
     }
 }
 
+// REMASTER: Shimmering text --------------------------------------------------
+
+// Starts (or restarts) shimmering `text` at (`x`, `y`) in `window_handle`.
+// `fonts` is one of the SHIMMER_SHADES font arrays; `background_color` is
+// used to clear behind the text before each frame.
+void intgame_shimmer_start(IntgameShimmerSlot slot, tig_window_handle_t window_handle, int x, int y, const char* text, tig_font_handle_t* fonts, tig_color_t background_color)
+{
+    IntgameShimmer* shimmer = &(intgame_shimmers[slot]);
+    TigFont font_desc;
+    char prefix[SHIMMER_MAX_TEXT + 1];
+    int index;
+    int height = 0;
+
+    shimmer->active = false;
+
+    if (window_handle == TIG_WINDOW_HANDLE_INVALID || text == NULL || text[0] == '\0') {
+        return;
+    }
+
+    SDL_strlcpy(shimmer->text, text, sizeof(shimmer->text));
+    shimmer->len = (int)strlen(shimmer->text);
+    shimmer->window_handle = window_handle;
+    shimmer->fonts = fonts;
+    shimmer->background_color = background_color;
+
+    // Character positions from the widths of growing prefixes (all shades
+    // share the same glyphs, so measuring with the first one is enough).
+    tig_font_push(fonts[0]);
+    shimmer->char_x[0] = 0;
+    for (index = 1; index <= shimmer->len; index++) {
+        memcpy(prefix, shimmer->text, index);
+        prefix[index] = '\0';
+        font_desc.str = prefix;
+        font_desc.width = 0;
+        font_desc.height = 0;
+        tig_font_measure(&font_desc);
+        shimmer->char_x[index] = font_desc.width;
+        if (font_desc.height > height) {
+            height = font_desc.height;
+        }
+    }
+    tig_font_pop();
+
+    shimmer->rect.x = x;
+    shimmer->rect.y = y;
+    shimmer->rect.width = shimmer->char_x[shimmer->len] + 2;
+    shimmer->rect.height = height;
+    shimmer->active = true;
+
+    intgame_shimmer_draw(slot);
+}
+
+void intgame_shimmer_stop(IntgameShimmerSlot slot)
+{
+    intgame_shimmers[slot].active = false;
+}
+
+void intgame_shimmer_draw(IntgameShimmerSlot slot)
+{
+    IntgameShimmer* shimmer = &(intgame_shimmers[slot]);
+    TigWindowData window_data;
+    TigRect char_rect;
+    char ch[2];
+    int band_x;
+    int index;
+    int center;
+    int distance;
+    int shade;
+    int span;
+
+    if (!shimmer->active) {
+        return;
+    }
+
+    if (tig_window_data(shimmer->window_handle, &window_data) != TIG_OK) {
+        shimmer->active = false;
+        return;
+    }
+
+    // The bright band travels from before the first to past the last
+    // character, then starts over.
+    span = shimmer->char_x[shimmer->len] + SHIMMER_BAND * 2;
+    band_x = (int)((SDL_GetTicks() % SHIMMER_PERIOD_MS) * (uint64_t)span / SHIMMER_PERIOD_MS) - SHIMMER_BAND;
+
+    tig_window_fill(shimmer->window_handle, &(shimmer->rect), shimmer->background_color);
+
+    ch[1] = '\0';
+    for (index = 0; index < shimmer->len; index++) {
+        if (shimmer->text[index] == ' ') {
+            continue;
+        }
+
+        center = (shimmer->char_x[index] + shimmer->char_x[index + 1]) / 2;
+        distance = center > band_x ? center - band_x : band_x - center;
+        shade = distance < SHIMMER_BAND
+            ? (SHIMMER_SHADES - 1) * (SHIMMER_BAND - distance) / SHIMMER_BAND
+            : 0;
+
+        ch[0] = shimmer->text[index];
+        char_rect.x = shimmer->rect.x + shimmer->char_x[index];
+        char_rect.y = shimmer->rect.y;
+        char_rect.width = shimmer->char_x[index + 1] - shimmer->char_x[index] + 4;
+        char_rect.height = shimmer->rect.height;
+
+        tig_font_push(shimmer->fonts[shade]);
+        tig_window_text_write(shimmer->window_handle, ch, &char_rect);
+        tig_font_pop();
+    }
+}
+
+// Called every frame from the main loop; redraws active shimmers ~20 times
+// per second.
+void intgame_shimmer_update(void)
+{
+    tig_timestamp_t now;
+    int slot;
+
+    tig_timer_now(&now);
+    if (tig_timer_between(intgame_shimmer_last_frame, now) < SHIMMER_FRAME_MS) {
+        return;
+    }
+    intgame_shimmer_last_frame = now;
+
+    // The message box shimmer only lives while the box shows that item.
+    if (intgame_shimmers[SHIMMER_SLOT_MESSAGE].active
+        && (!intgame_iso_interface_created
+            || intgame_iso_window_type != ROTWIN_TYPE_MSG
+            || intgame_is_compact_interface()
+            || intgame_shimmers[SHIMMER_SLOT_MESSAGE].window_handle != intgame_rotwin_text_frame[ROTWIN_TYPE_MSG].window_handle)) {
+        intgame_shimmer_stop(SHIMMER_SLOT_MESSAGE);
+    }
+
+    for (slot = 0; slot < SHIMMER_SLOT_COUNT; slot++) {
+        intgame_shimmer_draw(slot);
+    }
+}
+
 // REMASTER: Item tooltip -----------------------------------------------------
 //
 // A small window next to the cursor while it rests on an item in the
@@ -7512,6 +7737,8 @@ static int intgame_item_tooltip_compare(int64_t item_obj, int64_t equipped_obj, 
 
 void intgame_item_tooltip_hide(void)
 {
+    intgame_shimmer_stop(SHIMMER_SLOT_TOOLTIP);
+
     if (intgame_item_tooltip_window != TIG_WINDOW_HANDLE_INVALID) {
         tig_window_destroy(intgame_item_tooltip_window);
         intgame_item_tooltip_window = TIG_WINDOW_HANDLE_INVALID;
@@ -7598,7 +7825,12 @@ void intgame_item_tooltip_show(int64_t pc_obj, int64_t item_obj, int x, int y)
     }
 
     worth = item_worth(item_obj);
-    if (worth > 0 && cnt < ITEM_TOOLTIP_MAX_LINES) {
+    if (rarity_get(item_obj) == ITEM_RARITY_DIVINE && cnt < ITEM_TOOLTIP_MAX_LINES) {
+        // REMASTER: Divine items cannot be bought or sold.
+        SDL_strlcpy(lines[cnt].text, "Value: Priceless", sizeof(lines[cnt].text));
+        lines[cnt].font = intgame_rarity_flare12_fonts[ITEM_RARITY_DIVINE];
+        cnt++;
+    } else if (worth > 0 && cnt < ITEM_TOOLTIP_MAX_LINES) {
         snprintf(lines[cnt].text, sizeof(lines[cnt].text), "Value: %d", worth);
         lines[cnt].font = intgame_flare12_gray_font;
         cnt++;
@@ -7676,6 +7908,17 @@ void intgame_item_tooltip_show(int64_t pc_obj, int64_t item_obj, int x, int y)
         tig_window_text_write(intgame_item_tooltip_window, lines[index].text, &rect);
         tig_font_pop();
         rect.y += line_heights[index] + ITEM_TOOLTIP_LINE_SPACING;
+    }
+
+    // REMASTER: The "Divine" tier line (always the first line) shimmers.
+    if (rarity_get(item_obj) == ITEM_RARITY_DIVINE) {
+        intgame_shimmer_start(SHIMMER_SLOT_TOOLTIP,
+            intgame_item_tooltip_window,
+            ITEM_TOOLTIP_PADDING,
+            ITEM_TOOLTIP_PADDING,
+            lines[0].text,
+            intgame_shimmer_flare12_fonts,
+            window_data.background_color);
     }
 }
 
