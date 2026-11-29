@@ -78,6 +78,7 @@ You must own Arcanum to play. This repository contains no game data.
   one inventory, so barter and theft rules are unchanged.
 - Tab toggles permanent highlighting of interactive objects (Left Alt still highlights while
   held).
+- Logbook: entry dates are drawn bold in dark red ink, so entries are easy to tell apart.
 - Mouse wheel turns logbook pages and scrolls the message history on the bottom bar.
 - Town map zoom: the mouse wheel over the town map zooms out (down) up to 4x and back in
   (up), keeping the same spot in the middle. Tiles are reduced by averaging and cached;

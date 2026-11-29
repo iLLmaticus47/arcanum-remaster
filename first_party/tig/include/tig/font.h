@@ -48,6 +48,10 @@ bool tig_font_hd_supported(void);
 void tig_font_hd_begin(TigVideoBuffer* src, TigVideoBuffer* dst, float scale);
 void tig_font_hd_end(void);
 
+// REMASTER: While set, text is drawn bold (each letter twice, one pixel apart;
+// half a pixel with HD text).
+void tig_font_bold_set(bool bold);
+
 #ifdef __cplusplus
 }
 #endif

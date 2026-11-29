@@ -47,6 +47,14 @@ typedef struct TigFontHdGlyph {
     uint8_t* solid_shadow; // silhouette without half-transparent pixels
 } TigFontHdGlyph;
 
+// REMASTER: Bold text (see `tig_font_bold_set`).
+static bool tig_font_bold;
+
+void tig_font_bold_set(bool bold)
+{
+    tig_font_bold = bold;
+}
+
 static TigVideoBuffer* tig_font_hd_src;
 static TigVideoBuffer* tig_font_hd_dst;
 static float tig_font_hd_scale;
@@ -260,13 +268,16 @@ static void tig_font_hd_glyph_draw(tig_art_id_t glyph_art_id, int x, int y, int 
     bool solid = (tig_font_stack[tig_font_stack_index]->flags & TIG_FONT_NO_ALPHA_BLEND) != 0;
 
     if (glyph != NULL) {
-        tig_video_buffer_blend_mask(tig_font_hd_dst,
-            (int)SDL_floorf((float)x * scale + 0.5f),
-            (int)SDL_floorf((float)y * scale + 0.5f),
-            solid ? (shadow ? glyph->solid_shadow : glyph->solid) : (shadow ? glyph->silhouette : glyph->coverage),
-            glyph->hd_width,
-            glyph->hd_height,
-            color);
+        const uint8_t* mask = solid ? (shadow ? glyph->solid_shadow : glyph->solid) : (shadow ? glyph->silhouette : glyph->coverage);
+        int hd_x = (int)SDL_floorf((float)x * scale + 0.5f);
+        int hd_y = (int)SDL_floorf((float)y * scale + 0.5f);
+
+        tig_video_buffer_blend_mask(tig_font_hd_dst, hd_x, hd_y, mask, glyph->hd_width, glyph->hd_height, color);
+
+        // Bold: once more, one HD pixel to the right.
+        if (tig_font_bold && !shadow) {
+            tig_video_buffer_blend_mask(tig_font_hd_dst, hd_x + 1, hd_y, mask, glyph->hd_width, glyph->hd_height, color);
+        }
     } else {
         TigVideoBufferData data;
         TigRect src_rect;
@@ -705,6 +716,14 @@ int sub_535850(TigVideoBuffer* video_buffer, const char* str, int length, TigArt
                     rc = tig_art_blit(blit_info);
                     if (rc != TIG_OK) {
                         return rc;
+                    }
+
+                    // REMASTER: Bold without HD text: once more, one pixel to
+                    // the right (with HD text the HD copy is thickened instead).
+                    if (tig_font_bold && !shadow && tig_font_hd_dst == NULL) {
+                        blit_info->dst_rect->x = glyph_x + 1;
+                        tig_art_blit(blit_info);
+                        blit_info->dst_rect->x = glyph_x;
                     }
 
                     // REMASTER: HD text (see `tig_font_hd_begin`).

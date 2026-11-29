@@ -1104,6 +1104,63 @@ int logbook_ui_draw_entry(int index, TigRect* rect, bool dry_run, bool can_trunc
  *
  * 0x53FAD0
  */
+// REMASTER: Entries start with their date on its own line ("Jan 1, 1885
+// 3:00pm"). Draw that line again in dark red ink, twice one pixel apart, so it
+// reads bold and the entries are easy to tell apart.
+static tig_font_handle_t logbook_ui_font_date = TIG_FONT_HANDLE_INVALID;
+
+static void logbook_ui_bold_date(const char* buffer, TigRect* rect)
+{
+    const char* end = strchr(buffer, '\n');
+    char line[64];
+    size_t length;
+
+    if (end == NULL) {
+        return;
+    }
+
+    length = (size_t)(end - buffer);
+    if (length < 8 || length >= sizeof(line)) {
+        return;
+    }
+
+    memcpy(line, buffer, length);
+    line[length] = '\0';
+
+    // The timestamp is padded with spaces.
+    while (length > 0 && line[length - 1] == ' ') {
+        line[--length] = '\0';
+    }
+    if (length < 8) {
+        return;
+    }
+
+    // Only a date: "Mon D, YYYY H:MMam".
+    if (!SDL_isalpha((unsigned char)line[0])
+        || strchr(line, ',') == NULL
+        || strchr(line, ':') == NULL
+        || (SDL_strcasecmp(line + length - 2, "am") != 0 && SDL_strcasecmp(line + length - 2, "pm") != 0)) {
+        return;
+    }
+
+    // Dark red ink, drawn twice (one pixel apart) over the black date.
+    if (logbook_ui_font_date == TIG_FONT_HANDLE_INVALID) {
+        TigFont font_info;
+
+        font_info.flags = 0;
+        tig_art_interface_id_create(229, 0, 0, 0, &(font_info.art_id));
+        font_info.str = NULL;
+        font_info.color = tig_color_make(115, 25, 10);
+        tig_font_create(&font_info, &logbook_ui_font_date);
+    }
+
+    tig_font_push(logbook_ui_font_date);
+    tig_font_bold_set(true);
+    tig_window_text_write(logbook_ui_window, line, rect);
+    tig_font_bold_set(false);
+    tig_font_pop();
+}
+
 int logbook_ui_draw_text(char* buffer, tig_font_handle_t font, TigRect* rect, bool dry_run, bool can_truncate, bool add_line_spacing)
 {
     TigFont font_info;
@@ -1142,6 +1199,7 @@ int logbook_ui_draw_text(char* buffer, tig_font_handle_t font, TigRect* rect, bo
 
     if (!dry_run) {
         tig_window_text_write(logbook_ui_window, buffer, rect);
+        logbook_ui_bold_date(buffer, rect); // REMASTER
     }
 
     tig_font_pop();
