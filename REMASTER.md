@@ -70,6 +70,9 @@ You must own Arcanum to play. This repository contains no game data.
 - Forgiving item drop: a dragged item goes where its picture is (rounded to the nearest cells)
   or to the nearest free spot around it, instead of only the cell under the cursor tip.
   Paperdoll and hotkey slots work as before.
+- Swap on drop: dropping an item over other items in the same inventory puts it there and
+  moves them to where it came from (same arrangement) or the nearest free spot. Only within
+  one inventory, so barter and theft rules are unchanged.
 - Tab toggles permanent highlighting of interactive objects (Left Alt still highlights while
   held).
 - Mouse wheel turns logbook pages and scrolls the message history on the bottom bar.

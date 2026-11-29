@@ -76,6 +76,9 @@ static void sub_575360(int a1);
 static void sub_5754C0(int x, int y);
 static void inven_ui_drag_pick_set(int x, int y);
 static int inven_ui_drag_snap(int x, int y, int64_t* parent_obj_ptr);
+
+// REMASTER: `inven_ui_drag_snap` result when the item was swapped in place.
+#define INVEN_UI_DRAG_SWAPPED (-2)
 static bool sub_575580(void* userinfo);
 static bool sub_5755A0(void* userinfo);
 static void sub_575BE0(void);
@@ -1940,16 +1943,22 @@ static inline bool inven_ui_message_filter_handle_mouse_lbutton_up(int x, int y,
         // REMASTER: Forgiving drop: unless the cursor is on a paperdoll or
         // hotkey slot, place the item where its picture is (nearest cells),
         // or at the nearest free spot around it.
+        bool swapped = false;
         if (!IS_WEAR_INV_LOC(inventory_location) && !IS_HOTKEY_INV_LOC(inventory_location)) {
             int64_t snap_parent_obj;
             int snap_location = inven_ui_drag_snap(x, y, &snap_parent_obj);
-            if (snap_location != -1) {
+            if (snap_location == INVEN_UI_DRAG_SWAPPED) {
+                // Already placed (swapped with the items under it).
+                swapped = true;
+                sub_57F260();
+                inven_ui_drag_item_obj = OBJ_HANDLE_NULL;
+            } else if (snap_location != -1) {
                 inventory_location = snap_location + dword_683470;
                 parent_obj = snap_parent_obj;
             }
         }
 
-        if (!IS_HOTKEY_INV_LOC(inventory_location)) {
+        if (!swapped && !IS_HOTKEY_INV_LOC(inventory_location)) {
             if (IS_WEAR_INV_LOC(inventory_location)) {
                 if ((inven_ui_mode != INVEN_UI_MODE_BARTER
                         || qword_681450 == inven_ui_pc_obj
@@ -2815,8 +2824,192 @@ static bool inven_ui_drag_fits(int inventory_location, int64_t parent_obj)
     return item_inventory_slots_has_room_for(inven_ui_drag_item_obj, parent_obj, inventory_location, slots);
 }
 
+// REMASTER: Swap on drop. Dropping an item over others in the same grid puts
+// it there and moves the covered items to where it came from (keeping their
+// arrangement), or to the nearest free spot. Only rearranges one inventory,
+// never moves items between owners (so barter and theft rules are untouched).
+
+#define INVEN_UI_SWAP_MAX 32
+
+static bool inven_ui_is_stackable(int64_t item_obj)
+{
+    return sub_462410(item_obj, NULL) != -1;
+}
+
+// Best free location for `item_obj` in `slots`, nearest to `preferred`.
+static int inven_ui_swap_find_spot(int64_t item_obj, int64_t parent_obj, int preferred, int* slots, int num_rows)
+{
+    int best = -1;
+    int best_distance = 0;
+    int loc;
+
+    for (loc = 0; loc < num_rows * 10; loc++) {
+        int distance = SDL_abs(loc % 10 - preferred % 10) + SDL_abs(loc / 10 - preferred / 10);
+
+        if ((best == -1 || distance < best_distance)
+            && item_inventory_slots_has_room_for(item_obj, parent_obj, loc, slots)) {
+            best = loc;
+            best_distance = distance;
+        }
+    }
+
+    return best;
+}
+
+static bool inven_ui_drag_swap(int target_location, int64_t parent_obj)
+{
+    static int slots[960];
+    int64_t covered[INVEN_UI_SWAP_MAX];
+    int covered_locations[INVEN_UI_SWAP_MAX];
+    int new_locations[INVEN_UI_SWAP_MAX];
+    int num_covered = 0;
+    int* source_slots;
+    int list_fld;
+    int num_rows;
+    int old_location = dword_6810E8;
+    int width;
+    int height;
+    int x;
+    int y;
+    int idx;
+
+    // Same owner, from the grid to the grid, nothing stackable.
+    if (parent_obj != qword_681450
+        || IS_WEAR_INV_LOC(old_location)
+        || IS_HOTKEY_INV_LOC(old_location)
+        || IS_WEAR_INV_LOC(target_location)
+        || IS_HOTKEY_INV_LOC(target_location)
+        || inven_ui_mode == INVEN_UI_MODE_STEAL
+        || (inven_ui_mode == INVEN_UI_MODE_BARTER && parent_obj != inven_ui_pc_obj)
+        || inven_ui_is_stackable(inven_ui_drag_item_obj)
+        || item_check_remove(inven_ui_drag_item_obj) != ITEM_CANNOT_OK) {
+        return false;
+    }
+
+    if (parent_obj == inven_ui_pc_obj) {
+        source_slots = dword_68111C;
+        memcpy(slots, dword_68111C, sizeof(dword_68111C));
+    } else if (parent_obj == qword_6813A8) {
+        source_slots = dword_681518;
+        memcpy(slots, dword_681518, sizeof(dword_681518));
+    } else {
+        return false;
+    }
+
+    if (obj_field_int32_get(parent_obj, OBJ_F_TYPE) == OBJ_TYPE_CONTAINER) {
+        list_fld = OBJ_F_CONTAINER_INVENTORY_LIST_IDX;
+        num_rows = 96;
+    } else {
+        list_fld = OBJ_F_CRITTER_INVENTORY_LIST_IDX;
+        num_rows = 12;
+    }
+
+    item_inv_icon_size(inven_ui_drag_item_obj, &width, &height);
+    if (target_location % 10 + width > 10 || target_location / 10 + height > num_rows) {
+        return false;
+    }
+
+    // Items under the dropped item.
+    for (y = 0; y < height; y++) {
+        for (x = 0; x < width; x++) {
+            int value = source_slots[target_location + y * 10 + x];
+            int64_t item_obj;
+
+            if (value == 0) {
+                continue;
+            }
+
+            item_obj = obj_arrayfield_handle_get(parent_obj, list_fld, value - 1);
+            if (item_obj == OBJ_HANDLE_NULL || item_obj == inven_ui_drag_item_obj) {
+                continue;
+            }
+
+            for (idx = 0; idx < num_covered; idx++) {
+                if (covered[idx] == item_obj) {
+                    break;
+                }
+            }
+
+            if (idx == num_covered) {
+                if (num_covered == INVEN_UI_SWAP_MAX
+                    || inven_ui_is_stackable(item_obj)
+                    || item_check_remove(item_obj) != ITEM_CANNOT_OK) {
+                    return false;
+                }
+                covered_locations[num_covered] = item_inventory_location_get(item_obj);
+                covered[num_covered++] = item_obj;
+            }
+        }
+    }
+
+    if (num_covered == 0) {
+        return false;
+    }
+
+    // Plan: lift everything, put the dragged item down, then the covered
+    // items where it was (same arrangement), or as close as possible.
+    item_inventory_slots_set(inven_ui_drag_item_obj, old_location, slots, 0);
+    for (idx = 0; idx < num_covered; idx++) {
+        item_inventory_slots_set(covered[idx], covered_locations[idx], slots, 0);
+    }
+
+    if (!item_inventory_slots_has_room_for(inven_ui_drag_item_obj, parent_obj, target_location, slots)) {
+        return false;
+    }
+    item_inventory_slots_set(inven_ui_drag_item_obj, target_location, slots, -1);
+
+    for (idx = 0; idx < num_covered; idx++) {
+        int col = old_location % 10 + covered_locations[idx] % 10 - target_location % 10;
+        int row = old_location / 10 + covered_locations[idx] / 10 - target_location / 10;
+        int preferred = -1;
+
+        if (col >= 0 && col < 10 && row >= 0 && row < num_rows) {
+            preferred = row * 10 + col;
+            if (!item_inventory_slots_has_room_for(covered[idx], parent_obj, preferred, slots)) {
+                preferred = inven_ui_swap_find_spot(covered[idx], parent_obj, preferred, slots, num_rows);
+            }
+        } else {
+            preferred = inven_ui_swap_find_spot(covered[idx], parent_obj, old_location, slots, num_rows);
+        }
+
+        if (preferred == -1) {
+            return false;
+        }
+
+        new_locations[idx] = preferred;
+        item_inventory_slots_set(covered[idx], preferred, slots, -1);
+    }
+
+    // Carry it out.
+    critter_encumbrance_recalc_feedback_disable();
+
+    item_remove(inven_ui_drag_item_obj);
+    for (idx = 0; idx < num_covered; idx++) {
+        item_remove(covered[idx]);
+    }
+
+    item_insert(inven_ui_drag_item_obj, parent_obj, target_location);
+    for (idx = 0; idx < num_covered; idx++) {
+        item_insert(covered[idx], parent_obj, new_locations[idx]);
+    }
+
+    critter_encumbrance_recalc_feedback_enable();
+
+
+    sub_4A51C0(player_get_local_pc_obj(), inven_ui_drag_item_obj);
+    gsound_play_sfx(sfx_item_sound(inven_ui_drag_item_obj, parent_obj, OBJ_HANDLE_NULL, ITEM_SOUND_DROP), 1);
+
+    item_inventory_slots_get(inven_ui_pc_obj, dword_68111C);
+    if (qword_6813A8 != OBJ_HANDLE_NULL) {
+        item_inventory_slots_get(qword_6813A8, dword_681518);
+    }
+
+    return true;
+}
+
 // Returns the inventory location for the dragged item's top-left cell when
-// released at `x`, `y`, or -1 when there is no grid spot nearby.
+// released at `x`, `y`, -1 when there is no grid spot nearby, or
+// `INVEN_UI_DRAG_SWAPPED` when the item was swapped with the items under it.
 int inven_ui_drag_snap(int x, int y, int64_t* parent_obj_ptr)
 {
     // Candidate positions around the picture, nearest first (in cells).
@@ -2862,6 +3055,12 @@ int inven_ui_drag_snap(int x, int y, int64_t* parent_obj_ptr)
         if (inven_ui_drag_fits(inventory_location, parent_obj)) {
             *parent_obj_ptr = parent_obj;
             return inventory_location;
+        }
+
+        // Right where the picture is, but other items are in the way: swap.
+        if (idx == 0 && inven_ui_drag_swap(inventory_location, parent_obj)) {
+            *parent_obj_ptr = parent_obj;
+            return INVEN_UI_DRAG_SWAPPED;
         }
     }
 
