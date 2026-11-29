@@ -555,6 +555,7 @@ void main_loop(void)
         iso_redraw();
         intgame_shimmer_update(); // REMASTER: shimmering divine item names
         town_marks_ping(); // REMASTER: town map labels
+        wmap_ui_town_route_ping(); // REMASTER: town map routes
 
         // REMASTER: `-autoshot:` developer screenshot.
         if (autoshot_seconds > 0) {

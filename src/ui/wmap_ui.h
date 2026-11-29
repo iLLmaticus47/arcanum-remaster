@@ -23,4 +23,7 @@ bool wmap_ui_bkg_process_callback(TimeEvent* timeevent);
 void wmap_ui_notify_sector_changed(int64_t pc_obj, int64_t sec);
 void wmap_ui_get_current_location(int64_t* loc_ptr);
 
+// REMASTER: Walks the player along a town map route (call once per frame).
+void wmap_ui_town_route_ping(void);
+
 #endif /* ARCANUM_UI_WMAP_UI_H_ */

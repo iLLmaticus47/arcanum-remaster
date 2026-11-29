@@ -95,6 +95,8 @@ You must own Arcanum to play. This repository contains no game data.
   (up), keeping the same spot in the middle. Tiles are reduced by averaging and cached;
   notes, the party, routes and clicks work at every zoom. A town route leg that is too long
   for one path search (any click on a zoomed out map) gets waypoints added on the way, up to 20.
+  The route is walked one waypoint at a time (also with Always Run); another order or combat
+  ends it.
 - Test mode `-roundtrip:<dst slot>:<save>`: loads a save, writes it back and exits.
 - Developer switch `-autoload:<save>` (must be last): loads a save straight from the main menu.
 

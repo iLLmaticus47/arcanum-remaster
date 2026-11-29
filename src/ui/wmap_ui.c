@@ -294,6 +294,7 @@ static void wmap_town_zoom_set(int zoom);
 static void wmap_town_small_tiles_free(void);
 static void wmap_town_tile_fog_free(void);
 static void wmap_town_tick(void);
+static void wmap_town_route_start(void);
 static void wmap_town_refresh_zoomed(TigRect* bounds, TigRect* dirty_rect, TigVideoBufferBlitInfo* vb_blit_info);
 static void sub_566A80(WmapInfo* a1, TigRect* a2, TigRect* a3);
 static void sub_566D10(int type, WmapCoords* coords, TigRect* a3, TigRect* a4, WmapInfo* wmap_info);
@@ -2221,7 +2222,15 @@ bool wmap_ui_message_filter(TigMessage* msg)
                             }
                         }
                     } else {
-                        if (wmap_ui_mode == WMAP_UI_MODE_TOWN && wmap_ui_routes[WMAP_ROUTE_TYPE_TOWN].length > 0) {
+                        // REMASTER: Single player: walk the route one
+                        // waypoint at a time (see `wmap_ui_town_route_ping`).
+                        if (wmap_ui_mode == WMAP_UI_MODE_TOWN
+                            && wmap_ui_routes[WMAP_ROUTE_TYPE_TOWN].length > 0
+                            && !tig_net_is_active()) {
+                            wmap_town_route_start();
+                            sub_436D20(0x80000, 0);
+                            wmap_ui_close();
+                        } else if (wmap_ui_mode == WMAP_UI_MODE_TOWN && wmap_ui_routes[WMAP_ROUTE_TYPE_TOWN].length > 0) {
                             anim_goal_move_to_tile(player_get_local_pc_obj(),
                                 wmap_ui_routes[WMAP_ROUTE_TYPE_TOWN].waypoints[0].loc);
 
@@ -3675,6 +3684,105 @@ static void wmap_town_route_append(WmapRouteType route_type, int64_t loc)
 
     sub_5648E0(wmap_ui_routes[route_type].length, wmap_ui_routes[route_type].field_3C4, false);
     wmap_ui_routes[route_type].length++;
+}
+
+// REMASTER: Town route follower. The original hands all waypoints to the
+// animation system at once as sub-goals, which only works for a few short legs
+// (with Always Run each one even replaces the previous target). Instead the
+// player is sent to one waypoint at a time; on arrival the next one follows.
+// Another order (a click elsewhere, combat) ends the route.
+
+static int64_t wmap_town_route_locs[WMAP_TOWN_MAX_WAYPOINTS];
+static int wmap_town_route_count;
+static int wmap_town_route_next;
+static int wmap_town_route_retries;
+static Uint64 wmap_town_route_issued;
+
+static void wmap_town_route_issue(void)
+{
+    int64_t pc_obj = player_get_local_pc_obj();
+    int64_t loc = wmap_town_route_locs[wmap_town_route_next];
+
+    if (get_always_run(pc_obj)) {
+        anim_goal_run_to_tile(pc_obj, loc);
+    } else {
+        anim_goal_move_to_tile(pc_obj, loc);
+    }
+
+    wmap_town_route_issued = SDL_GetTicks();
+}
+
+static void wmap_town_route_start(void)
+{
+    int index;
+
+    wmap_town_route_count = SDL_min(wmap_ui_routes[WMAP_ROUTE_TYPE_TOWN].length, WMAP_TOWN_MAX_WAYPOINTS);
+    for (index = 0; index < wmap_town_route_count; index++) {
+        wmap_town_route_locs[index] = wmap_ui_routes[WMAP_ROUTE_TYPE_TOWN].waypoints[index].loc;
+    }
+
+    wmap_town_route_next = 0;
+    wmap_town_route_retries = 0;
+
+    if (wmap_town_route_count > 0) {
+        wmap_town_route_issue();
+    }
+}
+
+void wmap_ui_town_route_ping(void)
+{
+    int64_t pc_obj;
+    int64_t loc;
+    int64_t target;
+    AnimID anim_id;
+    AnimRunInfo* run_info;
+
+    if (wmap_town_route_count == 0) {
+        return;
+    }
+
+    pc_obj = player_get_local_pc_obj();
+    if (pc_obj == OBJ_HANDLE_NULL
+        || critter_is_dead(pc_obj)
+        || combat_critter_is_combat_mode_active(pc_obj)) {
+        wmap_town_route_count = 0;
+        return;
+    }
+
+    target = wmap_town_route_locs[wmap_town_route_next];
+
+    // Still walking: to our waypoint, or did the player send them elsewhere?
+    if (anim_is_current_goal_type(pc_obj, AG_MOVE_TO_TILE, &anim_id)
+        || anim_is_current_goal_type(pc_obj, AG_RUN_TO_TILE, &anim_id)) {
+        if (anim_id_to_run_info(&anim_id, &run_info)
+            && run_info->goals[0].params[AGDATA_TARGET_TILE].loc != target) {
+            wmap_town_route_count = 0;
+        }
+        return;
+    }
+
+    // Give a new order a moment to start.
+    if (SDL_GetTicks() - wmap_town_route_issued < 300) {
+        return;
+    }
+
+    loc = obj_field_int64_get(pc_obj, OBJ_F_LOCATION);
+    if (SDL_abs((int)(LOCATION_GET_X(loc) - LOCATION_GET_X(target))) <= 2
+        && SDL_abs((int)(LOCATION_GET_Y(loc) - LOCATION_GET_Y(target))) <= 2) {
+        // Arrived: on to the next waypoint.
+        wmap_town_route_next++;
+        wmap_town_route_retries = 0;
+        if (wmap_town_route_next >= wmap_town_route_count) {
+            wmap_town_route_count = 0;
+            return;
+        }
+    } else if (++wmap_town_route_retries > 2) {
+        // Stopped short (blocked) more than once: give up.
+        wmap_town_route_count = 0;
+        return;
+    }
+
+    wmap_town_route_issue();
 }
 
 static bool wmap_town_route_bridge(WmapRouteType route_type, int64_t from, int64_t to)
