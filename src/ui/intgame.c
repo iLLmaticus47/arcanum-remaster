@@ -6,6 +6,7 @@
 #include "game/anim.h"
 #include "game/bless.h"
 #include "game/broadcast.h"
+#include "game/quest_items.h"
 #include "game/rarity.h"
 #include "game/combat.h"
 #include "game/critter.h"
@@ -838,6 +839,7 @@ static tig_font_handle_t intgame_flare12_red_font;
 // REMASTER: Item tooltip (see `intgame_item_tooltip_show`).
 static tig_font_handle_t intgame_flare12_green_font;
 static tig_font_handle_t intgame_flare12_gray_font;
+static tig_font_handle_t intgame_flare12_quest_font;
 
 // REMASTER: Item rarity colors (see game/rarity.h), for the item name in the
 // message box (morph15) and the tier line of the tooltip (flare12).
@@ -1097,6 +1099,12 @@ bool intgame_init(GameInitInfo* init_info)
     font.color = tig_color_make(170, 165, 150);
     tig_font_create(&font, &intgame_flare12_gray_font);
 
+    font.flags = 0;
+    tig_art_interface_id_create(229, 0, 0, 0, &(font.art_id));
+    font.str = NULL;
+    font.color = tig_color_make(110, 200, 230);
+    tig_font_create(&font, &intgame_flare12_quest_font);
+
     // REMASTER: Rarity colors: common white, rare green, epic purple,
     // legendary gold, divine orange (and shimmering, see below).
     {
@@ -1268,6 +1276,7 @@ void intgame_exit(void)
     intgame_item_tooltip_hide();
     tig_font_destroy(intgame_flare12_green_font);
     tig_font_destroy(intgame_flare12_gray_font);
+    tig_font_destroy(intgame_flare12_quest_font);
     {
         int rarity;
         int shade;
@@ -7705,7 +7714,7 @@ void intgame_shimmer_update(void)
 // with what the PC has equipped in the same slot, and shows its value. Magic
 // bonuses of unidentified items stay hidden, exactly like in the message box.
 
-#define ITEM_TOOLTIP_MAX_LINES 6
+#define ITEM_TOOLTIP_MAX_LINES 8
 #define ITEM_TOOLTIP_PADDING 5
 #define ITEM_TOOLTIP_LINE_SPACING 2
 #define ITEM_TOOLTIP_CURSOR_OFFSET 18
@@ -7900,6 +7909,13 @@ void intgame_item_tooltip_show(int64_t pc_obj, int64_t item_obj, int x, int y)
             lines[cnt].font = intgame_rarity_flare12_fonts[rarity];
             cnt++;
         }
+    }
+
+    // REMASTER: Items the game's quests ask for (see game/quest_items.h).
+    if (quest_item_is(item_obj)) {
+        SDL_strlcpy(lines[cnt].text, "Quest item", sizeof(lines[cnt].text));
+        lines[cnt].font = intgame_flare12_quest_font;
+        cnt++;
     }
 
     // REMASTER: Neutral / Magick / Tech.

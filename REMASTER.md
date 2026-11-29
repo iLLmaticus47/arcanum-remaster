@@ -67,6 +67,12 @@ You must own Arcanum to play. This repository contains no game data.
 - Weapons and armor show their aptitude, Magick (blue), Tech (brass) or Neutral (gray),
   next to the name and in the tooltip, since the tier color replaces the original blue
   magick name. See `remaster/docs/ITEM_RARITY.md` for how every item was classified.
+- Quest items: the tooltip says "Quest item" (light blue) for items the game's quests check
+  for, hand over or take away. The list (`questitems.ini`, copied from
+  `remaster/data/questitems.ini`) is generated from the game's own dialogue and script files
+  by `remaster/tools/Find-QuestItems.ps1`: every item name (OBJ_F_NAME) used by a dialogue
+  `in`/`ni` test or a script "has item named", "transfer item" or "destroy item named",
+  except the shared names of ordinary items (round hundreds).
 - Divine items are priceless: the tooltip shows "Value: Priceless" and merchants neither
   buy nor sell them (the barter screen refuses the trade). This is engine logic, so item
   data and saves are unchanged.

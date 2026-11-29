@@ -21,6 +21,7 @@
 #include "game/gsound.h"
 #include "game/highres_config.h"
 #include "game/hrp.h"
+#include "game/quest_items.h"
 #include "game/rarity.h"
 #include "game/remaster_config.h"
 #include "game/item.h"
@@ -121,6 +122,7 @@ int main(int argc, char** argv)
     remaster_config_load();
     remaster_config = remaster_config_get();
     rarity_load();
+    quest_items_load(); // REMASTER: questitems.ini
 
     init_info.texture_width = 1024;
     init_info.texture_height = 1024;
