@@ -1,4 +1,4 @@
-<#
+﻿<#
 .SYNOPSIS
   Builds high-resolution interface art for the remaster from YOUR OWN game files.
 .DESCRIPTION
@@ -39,6 +39,7 @@ using System.Runtime.InteropServices;
 public static class ArcanumHd
 {
     public static int MinFrameSize = 24;
+    public static int MaxFrameSize = 1024;
 
     public class DatEntry { public string Name; public int Flags, Size, CompressedSize, Offset; public string Archive; public long Base; }
 
@@ -145,6 +146,9 @@ public static class ArcanumHd
                 // Tiny frames (digits, arrows, small icons) gain nothing from AI
                 // upscaling and come out distorted; the game keeps the originals.
                 if (fw < MinFrameSize || fh < MinFrameSize) continue;
+                // Huge frames (world map masks) are never shown as interface art and their
+                // 2x copies would exhaust the 32-bit game's memory.
+                if (fw > MaxFrameSize || fh > MaxFrameSize) continue;
                 WritePng(pix, fw, fh, pal, Path.Combine(outDir, prefix + "__r" + r + "__f" + f + ".png"));
                 written++;
             }

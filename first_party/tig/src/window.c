@@ -173,7 +173,30 @@ typedef struct TigWindowHdArt {
     SDL_Surface* surface;
 } TigWindowHdArt;
 
+// The game is a 32-bit process: when the loaded frames exceed this budget the
+// whole cache is dropped and frames are reloaded on demand (surfaces are only
+// used while blitting, never kept elsewhere).
+#define TIG_WINDOW_HD_ART_CACHE_BUDGET (192 * 1024 * 1024)
+
 static TigWindowHdArt tig_window_hd_art_cache[TIG_WINDOW_HD_ART_CACHE_SIZE];
+static size_t tig_window_hd_art_cache_bytes;
+static int tig_window_hd_art_cache_count;
+
+static void tig_window_hd_art_cache_clear(void)
+{
+    int index;
+
+    for (index = 0; index < TIG_WINDOW_HD_ART_CACHE_SIZE; index++) {
+        if (tig_window_hd_art_cache[index].surface != NULL) {
+            SDL_DestroySurface(tig_window_hd_art_cache[index].surface);
+        }
+        tig_window_hd_art_cache[index].surface = NULL;
+        tig_window_hd_art_cache[index].used = false;
+    }
+
+    tig_window_hd_art_cache_bytes = 0;
+    tig_window_hd_art_cache_count = 0;
+}
 
 static SDL_Surface* tig_window_hd_art_load(tig_art_id_t art_id)
 {
@@ -227,6 +250,11 @@ static SDL_Surface* tig_window_hd_art_get(tig_art_id_t art_id)
     unsigned int index = (art_id * 2654435761u) % TIG_WINDOW_HD_ART_CACHE_SIZE;
     unsigned int probe;
 
+    if (tig_window_hd_art_cache_bytes > TIG_WINDOW_HD_ART_CACHE_BUDGET
+        || tig_window_hd_art_cache_count >= TIG_WINDOW_HD_ART_CACHE_SIZE / 2) {
+        tig_window_hd_art_cache_clear();
+    }
+
     for (probe = 0; probe < TIG_WINDOW_HD_ART_CACHE_SIZE; probe++) {
         TigWindowHdArt* entry = &(tig_window_hd_art_cache[(index + probe) % TIG_WINDOW_HD_ART_CACHE_SIZE]);
 
@@ -234,6 +262,10 @@ static SDL_Surface* tig_window_hd_art_get(tig_art_id_t art_id)
             entry->used = true;
             entry->art_id = art_id;
             entry->surface = tig_window_hd_art_load(art_id);
+            tig_window_hd_art_cache_count++;
+            if (entry->surface != NULL) {
+                tig_window_hd_art_cache_bytes += (size_t)entry->surface->pitch * entry->surface->h;
+            }
             return entry->surface;
         }
 
