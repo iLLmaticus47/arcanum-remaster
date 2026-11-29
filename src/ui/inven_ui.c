@@ -74,6 +74,8 @@ static bool sub_575180(bool* a1);
 static void sub_575200(int a1);
 static void sub_575360(int a1);
 static void sub_5754C0(int x, int y);
+static void inven_ui_drag_pick_set(int x, int y);
+static int inven_ui_drag_snap(int x, int y, int64_t* parent_obj_ptr);
 static bool sub_575580(void* userinfo);
 static bool sub_5755A0(void* userinfo);
 static void sub_575BE0(void);
@@ -1554,6 +1556,7 @@ static inline bool inven_ui_message_filter_handle_mouse_lbutton_down(int x, int 
                 dword_683470 = sub_575CB0(x, y, &v2);
                 dword_6810E8 = item_inventory_location_get(inven_ui_drag_item_obj);
                 dword_683470 -= dword_6810E8;
+                inven_ui_drag_pick_set(x, y); // REMASTER: forgiving drop
                 sub_5754C0(x, y);
             }
             return true;
@@ -1770,6 +1773,7 @@ static inline bool inven_ui_message_filter_handle_mouse_lbutton_up_accept_drop(T
             dword_6810E8 = v5;
             qword_681450 = v2;
             dword_683470 = 0;
+            inven_ui_drag_pick_set(-1, -1); // REMASTER: forgiving drop
             sub_5754C0(-1, -1);
         } else {
             item_error_msg(v2, err);
@@ -1932,6 +1936,19 @@ static inline bool inven_ui_message_filter_handle_mouse_lbutton_up(int x, int y,
     } else {
         int64_t parent_obj;
         int inventory_location = sub_575CB0(x, y, &parent_obj);
+
+        // REMASTER: Forgiving drop: unless the cursor is on a paperdoll or
+        // hotkey slot, place the item where its picture is (nearest cells),
+        // or at the nearest free spot around it.
+        if (!IS_WEAR_INV_LOC(inventory_location) && !IS_HOTKEY_INV_LOC(inventory_location)) {
+            int64_t snap_parent_obj;
+            int snap_location = inven_ui_drag_snap(x, y, &snap_parent_obj);
+            if (snap_location != -1) {
+                inventory_location = snap_location + dword_683470;
+                parent_obj = snap_parent_obj;
+            }
+        }
+
         if (!IS_HOTKEY_INV_LOC(inventory_location)) {
             if (IS_WEAR_INV_LOC(inventory_location)) {
                 if ((inven_ui_mode != INVEN_UI_MODE_BARTER
@@ -1966,6 +1983,7 @@ static inline bool inven_ui_message_filter_handle_mouse_lbutton_up(int x, int y,
                                             dword_6810E8 = new_inventory_location;
                                             qword_681450 = parent_obj;
                                             dword_683470 = 0;
+                                            inven_ui_drag_pick_set(-1, -1); // REMASTER: forgiving drop
                                             sub_5754C0(-1, -1);
                                         } else {
                                             item_error_msg(parent_obj, transfer_reason);
@@ -2093,6 +2111,7 @@ static inline bool inven_ui_message_filter_handle_mouse_rbutton_up(int x, int y,
         dword_683470 = sub_575CB0(x, y, &v1);
         dword_6810E8 = item_inventory_location_get(inven_ui_drag_item_obj);
         dword_683470 -= dword_6810E8;
+        inven_ui_drag_pick_set(x, y); // REMASTER: forgiving drop
         sub_5754C0(x, y);
         if (inven_ui_drag_item_obj != OBJ_HANDLE_NULL) {
             if (v6 == inven_ui_pc_obj) {
@@ -2728,6 +2747,121 @@ int sub_575CB0(int x, int y, int64_t* parent_obj_ptr)
             if (col < 10 && row < 12) {
                 return col + 10 * row;
             }
+        }
+    }
+
+    return -1;
+}
+
+// REMASTER: Forgiving drop ----------------------------------------------------
+//
+// The original game drops a dragged item at "cell under the cursor minus the
+// cell it was grabbed by", so the cursor tip has to be in exactly the right
+// cell: a few pixels off and the item goes back where it came from, although
+// its picture looks aligned. Instead, the item goes where its picture is
+// (rounded to the nearest cells), and if it does not fit there, to the
+// nearest free spot around it. Paperdoll and hotkey slots work as before.
+
+// Where inside its top-left cell the item was grabbed (pixels).
+static int inven_ui_drag_pick_dx;
+static int inven_ui_drag_pick_dy;
+
+static int inven_ui_cell_offset(int value, int origin)
+{
+    int offset = (value - origin) % 32;
+    return offset < 0 ? offset + 32 : offset;
+}
+
+// Remembers where in its cell the item was grabbed (`x` = -1: picked from a
+// paperdoll or swapped, its picture starts at the cursor).
+void inven_ui_drag_pick_set(int x, int y)
+{
+    inven_ui_drag_pick_dx = 0;
+    inven_ui_drag_pick_dy = 0;
+
+    if (x == -1 || IS_WEAR_INV_LOC(dword_6810E8) || IS_HOTKEY_INV_LOC(dword_6810E8)) {
+        return;
+    }
+
+    if (qword_681450 == inven_ui_pc_obj) {
+        inven_ui_drag_pick_dx = inven_ui_cell_offset(x, 368);
+        inven_ui_drag_pick_dy = inven_ui_cell_offset(y, 49);
+    } else {
+        inven_ui_drag_pick_dx = inven_ui_cell_offset(x, 8);
+        inven_ui_drag_pick_dy = inven_ui_cell_offset(y, 177);
+    }
+}
+
+// Whether the dragged item fits at `inventory_location` of `parent_obj`
+// (its own cells count as free).
+static bool inven_ui_drag_fits(int inventory_location, int64_t parent_obj)
+{
+    static int slots[960];
+
+    if (parent_obj == inven_ui_pc_obj) {
+        memcpy(slots, dword_68111C, sizeof(dword_68111C));
+    } else if (parent_obj != OBJ_HANDLE_NULL && parent_obj == qword_6813A8) {
+        memcpy(slots, dword_681518, sizeof(dword_681518));
+    } else {
+        return false;
+    }
+
+    if (qword_681450 == parent_obj
+        && !IS_WEAR_INV_LOC(dword_6810E8)
+        && !IS_HOTKEY_INV_LOC(dword_6810E8)) {
+        item_inventory_slots_set(inven_ui_drag_item_obj, dword_6810E8, slots, 0);
+    }
+
+    return item_inventory_slots_has_room_for(inven_ui_drag_item_obj, parent_obj, inventory_location, slots);
+}
+
+// Returns the inventory location for the dragged item's top-left cell when
+// released at `x`, `y`, or -1 when there is no grid spot nearby.
+int inven_ui_drag_snap(int x, int y, int64_t* parent_obj_ptr)
+{
+    // Candidate positions around the picture, nearest first (in cells).
+    static const int offsets[][2] = {
+        { 0, 0 },
+        { 0, -1 },
+        { 0, 1 },
+        { -1, 0 },
+        { 1, 0 },
+        { -1, -1 },
+        { 1, -1 },
+        { -1, 1 },
+        { 1, 1 },
+        { 0, -2 },
+        { 0, 2 },
+        { -2, 0 },
+        { 2, 0 },
+    };
+    int probe_x;
+    int probe_y;
+    int idx;
+
+    if (inven_ui_drag_item_obj == OBJ_HANDLE_NULL || dword_683470 < 0) {
+        return -1;
+    }
+
+    // Middle of the top-left cell of the picture.
+    probe_x = x - (dword_683470 % 10) * 32 - inven_ui_drag_pick_dx + 16;
+    probe_y = y - (dword_683470 / 10) * 32 - inven_ui_drag_pick_dy + 16;
+
+    for (idx = 0; idx < SDL_arraysize(offsets); idx++) {
+        int64_t parent_obj;
+        int inventory_location = sub_575CB0(probe_x + offsets[idx][0] * 32,
+            probe_y + offsets[idx][1] * 32,
+            &parent_obj);
+
+        if (inventory_location < 0
+            || IS_WEAR_INV_LOC(inventory_location)
+            || IS_HOTKEY_INV_LOC(inventory_location)) {
+            continue;
+        }
+
+        if (inven_ui_drag_fits(inventory_location, parent_obj)) {
+            *parent_obj_ptr = parent_obj;
+            return inventory_location;
         }
     }
 
