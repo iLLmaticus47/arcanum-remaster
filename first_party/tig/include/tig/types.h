@@ -139,6 +139,11 @@ typedef struct TigInitInfo {
     // overwritten with the result. Negative: the interface space is 600 high
     // (the 800x600 layout fills the screen height).
     float ui_scale;
+
+    // REMASTER: How the layers are stretched to the screen (layered rendering
+    // only): 0 = "sharp" (pixel-art scaling), 1 = "smooth" (Lanczos shader on
+    // the GPU renderer; falls back to sharp when unavailable).
+    int upscale_filter;
 } TigInitInfo;
 
 #ifdef __cplusplus

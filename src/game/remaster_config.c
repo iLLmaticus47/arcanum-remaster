@@ -21,6 +21,7 @@ void remaster_config_load(void)
     char line[512];
 
     remaster_config.ui_scale = 1.5f;
+    remaster_config.filter = 1;
 
     stream = fopen(REMASTER_CONFIG_PATH, "rt");
     if (stream == NULL) {
@@ -62,6 +63,15 @@ void remaster_config_parse_line(char* line)
     *sep = '\0';
     key = remaster_config_trim(line);
     value = remaster_config_trim(sep + 1);
+
+    if (SDL_strcasecmp(key, "Filter") == 0) {
+        if (SDL_strcasecmp(value, "smooth") == 0) {
+            remaster_config.filter = 1;
+        } else if (SDL_strcasecmp(value, "sharp") == 0) {
+            remaster_config.filter = 0;
+        }
+        return;
+    }
 
     if (SDL_strcasecmp(key, "UiScale") == 0) {
         if (SDL_strcasecmp(value, "auto") == 0) {
@@ -110,7 +120,12 @@ void remaster_config_write_default(void)
           ";   1.5  = 150% (default)\n"
           ";   auto = original 800x600 layout fills the screen height\n"
           ";   off  = interface at the same scale as the world\n"
-          "UiScale = 1.5\n",
+          "UiScale = 1.5\n"
+          "\n"
+          "; Filter: how the picture is stretched to the screen.\n"
+          ";   smooth = high-quality resampling on the GPU (default)\n"
+          ";   sharp  = crisp pixel scaling\n"
+          "Filter = smooth\n",
         stream);
 
     fclose(stream);

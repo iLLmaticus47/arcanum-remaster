@@ -120,6 +120,7 @@ void tig_video_world_size(int* width_ptr, int* height_ptr);
 void tig_video_world_buffer_set(TigVideoBuffer* video_buffer);
 void tig_video_world_visible_set(bool visible);
 void tig_video_world_suppress(bool suppress);
+void tig_video_capture_request(const char* path);
 
 int tig_video_screenshot_set_settings(TigVideoScreenshotSettings* settings);
 int tig_video_screenshot_make(void);

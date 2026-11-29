@@ -15,6 +15,9 @@ typedef struct RemasterConfig {
     // 800x600 layout, `REMASTER_UI_SCALE_OFF` draws the interface at the same
     // scale as the world.
     float ui_scale;
+
+    // How the picture is stretched to the screen: 0 = sharp, 1 = smooth.
+    int filter;
 } RemasterConfig;
 
 void remaster_config_load(void);

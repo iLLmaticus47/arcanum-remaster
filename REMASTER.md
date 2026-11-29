@@ -31,6 +31,13 @@ You must own Arcanum to play. This repository contains no game data.
   (default 1.3; `auto` fills the screen height with the 800x600 layout; `off` disables it).
   The file is created with comments on first start. `-uiscale:<number|auto|off>` overrides
   it for one run. F12 screenshots contain both layers.
+- Smooth upscaling: the world and interface layers are stretched to the screen by a
+  Lanczos-2 shader with anti-ringing (`remaster/shaders/upscale.frag.hlsl`) on SDL's GPU
+  renderer (Direct3D 12). It only resamples the original pixels: cleaner edges, no invented
+  detail. `Filter = smooth|sharp` in `remaster.ini` (`-filter:` overrides). If the GPU
+  renderer is unavailable the game falls back to the sharp filter. F12 then saves the final
+  picture as shown. Rebuild the shader header with `remaster/shaders/build-shaders.ps1`.
+- Developer switch `-autoshot:<seconds>` saves the final picture to `autoshot.bmp`.
 - Item tooltip: resting the cursor on an item in the inventory, loot or barter screen shows
   its numbers (also for items with a description), a comparison with the item equipped in
   the same slot (better in green, worse in red) and its value. Magic bonuses of unidentified

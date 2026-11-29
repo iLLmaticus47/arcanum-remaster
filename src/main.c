@@ -61,6 +61,10 @@ static void build_cmd_line(char* dst, size_t size, int argc, char** argv);
 // REMASTER: Permanent object highlighting, switched with Tab.
 static bool highlight_toggled;
 
+// REMASTER: Developer switch `-autoshot:<seconds>`: saves the final rendered
+// picture to autoshot.bmp once that many seconds of play have passed.
+static int autoshot_seconds;
+
 // REMASTER: Save roundtrip test mode state (see `-roundtrip:` in `main`).
 static const char* roundtrip_arg;
 static FILE* roundtrip_log;
@@ -139,6 +143,11 @@ int main(int argc, char** argv)
         if (roundtrip_log != NULL) {
             SDL_SetLogOutputFunction(roundtrip_log_output, NULL);
         }
+    }
+
+    pch = strstr(lpCmdLine, "-autoshot:");
+    if (pch != NULL) {
+        autoshot_seconds = atoi(pch + 10);
     }
 
     if (strstr(lpCmdLine, "-fps") != NULL) {
@@ -268,6 +277,14 @@ int main(int argc, char** argv)
         }
 
         init_info.ui_scale = ui_scale;
+
+        // REMASTER: Stretch filter (remaster.ini `Filter`, `-filter:sharp|smooth`).
+        init_info.upscale_filter = remaster_config->filter;
+        if (strstr(lpCmdLine, "-filter:sharp") != NULL) {
+            init_info.upscale_filter = 0;
+        } else if (strstr(lpCmdLine, "-filter:smooth") != NULL) {
+            init_info.upscale_filter = 1;
+        }
         if (ui_scale != REMASTER_UI_SCALE_OFF) {
             init_info.world_width = init_info.width;
             init_info.world_height = init_info.height;
@@ -499,6 +516,21 @@ void main_loop(void)
         gamelib_ping();
         iso_redraw();
         intgame_shimmer_update(); // REMASTER: shimmering divine item names
+
+        // REMASTER: `-autoshot:` developer screenshot.
+        if (autoshot_seconds > 0) {
+            static tig_timestamp_t autoshot_start;
+            tig_timestamp_t autoshot_now;
+
+            tig_timer_now(&autoshot_now);
+            if (autoshot_start == 0) {
+                autoshot_start = autoshot_now;
+            } else if (tig_timer_between(autoshot_start, autoshot_now) >= autoshot_seconds * 1000) {
+                tig_video_capture_request("autoshot.bmp");
+                autoshot_seconds = 0;
+            }
+        }
+
         tig_window_display();
 
         pc_obj = player_get_local_pc_obj();

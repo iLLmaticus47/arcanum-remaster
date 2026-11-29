@@ -15,6 +15,11 @@
 #include "tig/timer.h"
 #include "tig/window.h"
 
+#if SDL_PLATFORM_WINDOWS
+// REMASTER: Precompiled "smooth" upscaling shader (remaster/shaders).
+#include "shaders/upscale.frag.dxil.h"
+#endif
+
 typedef struct TigVideoBuffer {
     TigVideoBufferFlags flags;
     TigRect frame;
@@ -45,6 +50,12 @@ typedef struct TigVideoState {
     TigVideoBuffer* world_buffer;
     bool world_visible;
     int world_suppressed;
+
+    // REMASTER: "Smooth" upscaling shader (GPU renderer only).
+    int upscale_filter;
+    SDL_GPUShader* upscale_shader;
+    SDL_GPURenderState* upscale_world_state;
+    SDL_GPURenderState* upscale_ui_state;
 } TigVideoState;
 
 typedef struct TigFadeState {
@@ -54,6 +65,8 @@ typedef struct TigFadeState {
 
 static bool tig_video_window_create(TigInitInfo* init_info);
 static void tig_video_window_destroy(void);
+static bool tig_video_upscale_init(SDL_Renderer* renderer, SDL_Texture* ui_texture, SDL_Texture* world_texture, TigInitInfo* init_info);
+static void tig_video_upscale_exit(void);
 static bool sub_524830(void);
 static int tig_video_screenshot_make_internal(int key);
 static int tig_video_buffer_data_to_bmp(SDL_Surface* surface, TigRect* rect, const char* file_name);
@@ -92,6 +105,17 @@ static bool tig_video_show_fps;
 static int dword_6103A4;
 
 static TigFadeState tig_fade_state;
+
+// REMASTER: Pending screenshot of the final rendered picture (see
+// `tig_video_capture_request`).
+static char tig_video_capture_path[TIG_MAX_PATH];
+
+// REMASTER: Saves the next presented frame (exactly what is on screen,
+// including the upscaling shader) to `path` as BMP.
+void tig_video_capture_request(const char* path)
+{
+    SDL_strlcpy(tig_video_capture_path, path, sizeof(tig_video_capture_path));
+}
 
 // 0x51F330
 int tig_video_init(TigInitInfo* init_info)
@@ -272,10 +296,20 @@ int tig_video_flip(void)
         dst.y = 0.0f;
         dst.w = (float)tig_video_state.ui_width;
         dst.h = (float)tig_video_state.ui_height;
+        if (tig_video_state.upscale_world_state != NULL) {
+            SDL_SetGPURenderState(tig_video_state.renderer, tig_video_state.upscale_world_state);
+        }
         SDL_RenderTexture(tig_video_state.renderer, tig_video_state.world_texture, NULL, &dst);
     }
 
+    // REMASTER: Each layer is stretched with its own "smooth" shader state.
+    if (tig_video_state.upscale_ui_state != NULL) {
+        SDL_SetGPURenderState(tig_video_state.renderer, tig_video_state.upscale_ui_state);
+    }
     SDL_RenderTexture(tig_video_state.renderer, tig_video_state.texture, NULL, NULL);
+    if (tig_video_state.upscale_ui_state != NULL) {
+        SDL_SetGPURenderState(tig_video_state.renderer, NULL);
+    }
 
     if (tig_fade_state.enabled) {
         SDL_BlendMode blend_mode;
@@ -293,6 +327,25 @@ int tig_video_flip(void)
     if (tig_video_show_fps) {
         SDL_SetRenderDrawColor(tig_video_state.renderer, 255, 255, 255, SDL_ALPHA_OPAQUE);
         SDL_RenderDebugTextFormat(tig_video_state.renderer, 0, 0, "%d", tig_video_state.fps);
+    }
+
+    // REMASTER: Screenshot of the final picture (after the upscaling shader),
+    // requested with `tig_video_capture_request`.
+    if (tig_video_capture_path[0] != '\0') {
+        SDL_Surface* surface = SDL_RenderReadPixels(tig_video_state.renderer, NULL);
+        if (surface != NULL) {
+            TigRect rect;
+
+            rect.x = 0;
+            rect.y = 0;
+            rect.width = surface->w;
+            rect.height = surface->h;
+            tig_video_buffer_data_to_bmp(surface, &rect, tig_video_capture_path);
+            SDL_DestroySurface(surface);
+        } else {
+            tig_debug_printf("TIG Video: screenshot failed: %s\n", SDL_GetError());
+        }
+        tig_video_capture_path[0] = '\0';
     }
 
     SDL_RenderPresent(tig_video_state.renderer);
@@ -1304,10 +1357,34 @@ bool tig_video_window_create(TigInitInfo* init_info)
     SDL_SetHint(SDL_HINT_RENDER_DRIVER, "opengles2,metal");
 #endif
 
-    SDL_Window* window;
-    SDL_Renderer* renderer;
-    if (!SDL_CreateWindowAndRenderer(name, window_width, window_height, flags, &window, &renderer)) {
+    // REMASTER: The "smooth" filter needs the GPU renderer (custom shaders),
+    // on Direct3D 12 because the shader is shipped as DXIL. Fall back to the
+    // default renderer (and the "sharp" filter) when it is not available.
+    SDL_Window* window = SDL_CreateWindow(name, window_width, window_height, flags);
+    SDL_Renderer* renderer = NULL;
+    if (window == NULL) {
         return false;
+    }
+
+    tig_video_state.upscale_filter = 0;
+#if SDL_PLATFORM_WINDOWS
+    if (layered && init_info->upscale_filter == 1) {
+        SDL_SetHint(SDL_HINT_GPU_DRIVER, "direct3d12");
+        renderer = SDL_CreateRenderer(window, SDL_GPU_RENDERER);
+        if (renderer != NULL) {
+            tig_video_state.upscale_filter = 1;
+        } else {
+            tig_debug_printf("TIG Video: GPU renderer unavailable (%s), using sharp filter\n", SDL_GetError());
+        }
+    }
+#endif
+
+    if (renderer == NULL) {
+        renderer = SDL_CreateRenderer(window, NULL);
+        if (renderer == NULL) {
+            SDL_DestroyWindow(window);
+            return false;
+        }
     }
 
     SDL_PropertiesID renderer_props = SDL_GetRendererProperties(renderer);
@@ -1429,6 +1506,16 @@ bool tig_video_window_create(TigInitInfo* init_info)
         tig_video_state.world_buffer = NULL;
         tig_video_state.world_visible = false;
         tig_video_state.world_suppressed = 0;
+
+        // REMASTER: Set up the "smooth" upscaling shader for both layers.
+        if (tig_video_state.upscale_filter == 1) {
+            if (tig_video_upscale_init(renderer, texture, world_texture, init_info)) {
+                tig_debug_printf("TIG Video: smooth upscaling filter enabled\n");
+            } else {
+                tig_debug_printf("TIG Video: smooth upscaling filter unavailable (%s), using sharp filter\n", SDL_GetError());
+                tig_video_state.upscale_filter = 0;
+            }
+        }
     }
 
     SDL_PropertiesID texture_props = SDL_GetTextureProperties(texture);
@@ -1468,6 +1555,9 @@ void tig_video_window_destroy(void)
         tig_video_state.texture = NULL;
     }
 
+    tig_video_upscale_exit();
+    tig_video_state.upscale_filter = 0;
+
     if (tig_video_state.world_texture != NULL) {
         SDL_DestroyTexture(tig_video_state.world_texture);
         tig_video_state.world_texture = NULL;
@@ -1483,6 +1573,119 @@ void tig_video_window_destroy(void)
     if (tig_video_state.window != NULL) {
         SDL_DestroyWindow(tig_video_state.window);
         tig_video_state.window = NULL;
+    }
+}
+
+// REMASTER: "Smooth" upscaling --------------------------------------------
+
+typedef struct TigVideoUpscaleUniforms {
+    float source_size[4];
+    float params[4];
+} TigVideoUpscaleUniforms;
+
+static SDL_GPURenderState* tig_video_upscale_state_create(SDL_Renderer* renderer, int width, int height, bool opaque)
+{
+    SDL_GPURenderStateCreateInfo info;
+    SDL_GPURenderState* state;
+    TigVideoUpscaleUniforms uniforms;
+
+    SDL_zero(info);
+    info.fragment_shader = tig_video_state.upscale_shader;
+
+    state = SDL_CreateGPURenderState(renderer, &info);
+    if (state == NULL) {
+        return NULL;
+    }
+
+    SDL_zero(uniforms);
+    uniforms.source_size[0] = (float)width;
+    uniforms.source_size[1] = (float)height;
+    uniforms.params[0] = opaque ? 1.0f : 0.0f;
+
+    if (!SDL_SetGPURenderStateFragmentUniforms(state, 0, &uniforms, sizeof(uniforms))) {
+        SDL_DestroyGPURenderState(state);
+        return NULL;
+    }
+
+    return state;
+}
+
+// Creates the shader and one render state per layer (each knows its texture
+// size). The shader does its own filtering from exact texels, so both
+// textures use nearest sampling; the interface layer is premultiplied
+// (transparent pixels are transparent black).
+bool tig_video_upscale_init(SDL_Renderer* renderer, SDL_Texture* ui_texture, SDL_Texture* world_texture, TigInitInfo* init_info)
+{
+#if SDL_PLATFORM_WINDOWS
+    SDL_GPUDevice* device;
+    SDL_GPUShaderCreateInfo info;
+
+    device = SDL_GetGPURendererDevice(renderer);
+    if (device == NULL) {
+        return false;
+    }
+
+    if ((SDL_GetGPUShaderFormats(device) & SDL_GPU_SHADERFORMAT_DXIL) == 0) {
+        SDL_SetError("DXIL shaders not supported");
+        return false;
+    }
+
+    SDL_zero(info);
+    info.code = upscale_frag_dxil;
+    info.code_size = upscale_frag_dxil_len;
+    info.entrypoint = "main";
+    info.format = SDL_GPU_SHADERFORMAT_DXIL;
+    info.stage = SDL_GPU_SHADERSTAGE_FRAGMENT;
+    info.num_samplers = 1;
+    info.num_uniform_buffers = 1;
+
+    tig_video_state.upscale_shader = SDL_CreateGPUShader(device, &info);
+    if (tig_video_state.upscale_shader == NULL) {
+        return false;
+    }
+
+    tig_video_state.upscale_world_state = tig_video_upscale_state_create(renderer, init_info->world_width, init_info->world_height, true);
+    tig_video_state.upscale_ui_state = tig_video_upscale_state_create(renderer, init_info->width, init_info->height, false);
+    if (tig_video_state.upscale_world_state == NULL || tig_video_state.upscale_ui_state == NULL) {
+        tig_video_upscale_exit();
+        return false;
+    }
+
+    SDL_SetTextureScaleMode(world_texture, SDL_SCALEMODE_NEAREST);
+    SDL_SetTextureScaleMode(ui_texture, SDL_SCALEMODE_NEAREST);
+    SDL_SetTextureBlendMode(ui_texture, SDL_BLENDMODE_BLEND_PREMULTIPLIED);
+
+    return true;
+#else
+    (void)renderer;
+    (void)ui_texture;
+    (void)world_texture;
+    (void)init_info;
+    SDL_SetError("not supported on this platform");
+    return false;
+#endif
+}
+
+void tig_video_upscale_exit(void)
+{
+    if (tig_video_state.upscale_world_state != NULL) {
+        SDL_DestroyGPURenderState(tig_video_state.upscale_world_state);
+        tig_video_state.upscale_world_state = NULL;
+    }
+
+    if (tig_video_state.upscale_ui_state != NULL) {
+        SDL_DestroyGPURenderState(tig_video_state.upscale_ui_state);
+        tig_video_state.upscale_ui_state = NULL;
+    }
+
+    if (tig_video_state.upscale_shader != NULL) {
+        SDL_GPUDevice* device = tig_video_state.renderer != NULL
+            ? SDL_GetGPURendererDevice(tig_video_state.renderer)
+            : NULL;
+        if (device != NULL) {
+            SDL_ReleaseGPUShader(device, tig_video_state.upscale_shader);
+        }
+        tig_video_state.upscale_shader = NULL;
     }
 }
 
@@ -1565,6 +1768,13 @@ int tig_video_screenshot_make_internal(int key)
 
     if (index == INT_MAX) {
         return TIG_ERR_IO;
+    }
+
+    // REMASTER: With the smooth filter, capture the final picture on the next
+    // frame so the screenshot shows exactly what is on screen.
+    if (tig_video_state.upscale_filter == 1) {
+        tig_video_capture_request(path);
+        return TIG_OK;
     }
 
     // REMASTER: In layered mode the screen surface only holds the interface;
