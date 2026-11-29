@@ -93,7 +93,8 @@ You must own Arcanum to play. This repository contains no game data.
   game (not in saves; safe to delete). Options > "Town Map Labels" turns them off.
 - Town map zoom: the mouse wheel over the town map zooms out (down) up to 4x and back in
   (up), keeping the same spot in the middle. Tiles are reduced by averaging and cached;
-  notes, the party, routes and clicks work at every zoom.
+  notes, the party, routes and clicks work at every zoom. A town route leg that is too long
+  for one path search (any click on a zoomed out map) gets waypoints added on the way, up to 20.
 - Test mode `-roundtrip:<dst slot>:<save>`: loads a save, writes it back and exits.
 - Developer switch `-autoload:<save>` (must be last): loads a save straight from the main menu.
 

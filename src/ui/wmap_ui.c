@@ -3647,6 +3647,90 @@ bool sub_5643C0(const char* str)
     return false;
 }
 
+// REMASTER: Long town routes. One leg of a town route may be at most as long
+// as the game's path search reaches (200 steps); on a zoomed out map a click
+// is easily farther than that. Instead of refusing, add waypoints on the way:
+// each time the farthest reachable point towards the target (within about
+// 150 tiles, trying small sideways shifts to get around buildings).
+
+#define WMAP_TOWN_MAX_WAYPOINTS 20
+#define WMAP_TOWN_LEG_TILES 150
+
+static void wmap_town_route_append(WmapRouteType route_type, int64_t loc)
+{
+    WmapRouteWaypoint* wp = &(wmap_ui_routes[route_type].waypoints[wmap_ui_routes[route_type].length]);
+    int x;
+    int y;
+
+    townmap_loc_to_coords(&wmap_ui_tmi, loc, &x, &y);
+
+    dword_5C9AD8 = wmap_ui_routes[route_type].length;
+    wp->steps = 1;
+    wp->start = 0;
+    wp->field_0 = 0;
+    wp->coords.x = x;
+    wp->coords.y = y;
+    wp->loc = loc;
+    wp->field_4 = -1;
+
+    sub_5648E0(wmap_ui_routes[route_type].length, wmap_ui_routes[route_type].field_3C4, false);
+    wmap_ui_routes[route_type].length++;
+}
+
+static bool wmap_town_route_bridge(WmapRouteType route_type, int64_t from, int64_t to)
+{
+    static const int sideways[] = { 0, 3, -3, 6, -6, 10, -10 };
+    int64_t pc_obj = player_get_local_pc_obj();
+    int64_t current = from;
+
+    while (!sub_44EB40(pc_obj, current, to)) {
+        double cx = (double)LOCATION_GET_X(current);
+        double cy = (double)LOCATION_GET_Y(current);
+        double dx = (double)LOCATION_GET_X(to) - cx;
+        double dy = (double)LOCATION_GET_Y(to) - cy;
+        double distance = SDL_sqrt(dx * dx + dy * dy);
+        double reach;
+        int64_t found = 0;
+        int step;
+        int side;
+
+        // Room for this waypoint and the final one.
+        if (distance < 1.0 || wmap_ui_routes[route_type].length >= WMAP_TOWN_MAX_WAYPOINTS - 1) {
+            return false;
+        }
+
+        reach = SDL_min(1.0, WMAP_TOWN_LEG_TILES / distance);
+
+        for (step = 10; step >= 1 && found == 0; step--) {
+            double t = reach * step / 10.0;
+
+            for (side = 0; side < SDL_arraysize(sideways) && found == 0; side++) {
+                double px = cx + dx * t - dy / distance * sideways[side];
+                double py = cy + dy * t + dx / distance * sideways[side];
+                int64_t candidate;
+
+                if (px < 0.0 || py < 0.0) {
+                    continue;
+                }
+
+                candidate = location_make((int64_t)px, (int64_t)py);
+                if (candidate != current && sub_44EB40(pc_obj, current, candidate)) {
+                    found = candidate;
+                }
+            }
+        }
+
+        if (found == 0) {
+            return false;
+        }
+
+        wmap_town_route_append(route_type, found);
+        current = found;
+    }
+
+    return true;
+}
+
 // 0x5643E0
 bool sub_5643E0(WmapCoords* coords)
 {
@@ -3682,7 +3766,7 @@ bool sub_5643E0(WmapCoords* coords)
     if (wmap_ui_mode == WMAP_UI_MODE_TOWN) {
         if (wp_idx == 0) {
             from = obj_field_int64_get(player_get_local_pc_obj(), OBJ_F_LOCATION);
-        } else if (wp_idx < 6) {
+        } else if (wp_idx < WMAP_TOWN_MAX_WAYPOINTS) { // REMASTER: was 6
             from = wmap_ui_routes[route_type].waypoints[wp_idx - 1].loc;
         } else {
             // "You have reached the maximum allowable number of waypoints and may not add another."
@@ -3697,6 +3781,14 @@ bool sub_5643E0(WmapCoords* coords)
         townmap_coords_to_loc(&wmap_ui_tmi, coords->x, coords->y, &to);
 
         steps = sub_44EB40(player_get_local_pc_obj(), from, to);
+
+        // REMASTER: Too far for one leg: add waypoints on the way.
+        if (steps == 0 && wmap_town_route_bridge(route_type, from, to)) {
+            wp_idx = wmap_ui_routes[route_type].length;
+            wp = &(wmap_ui_routes[route_type].waypoints[wp_idx]);
+            steps = 1;
+        }
+
         if (steps == 0) {
             // "Your path is blocked. Try clicking closer to the previous
             // waypoint."
@@ -5042,6 +5134,7 @@ void wmap_town_refresh_zoomed(TigRect* bounds, TigRect* dirty_rect, TigVideoBuff
     Uint64 start = SDL_GetTicks();
     int row;
     int col;
+
 
     for (row = min_row; row < max_row; row++) {
         for (col = min_col; col < max_col; col++) {
