@@ -67,6 +67,9 @@ You must own Arcanum to play. This repository contains no game data.
 - Divine items are priceless: the tooltip shows "Value: Priceless" and merchants neither
   buy nor sell them (the barter screen refuses the trade). This is engine logic, so item
   data and saves are unchanged.
+- Forgiving item drop: a dragged item goes where its picture is (rounded to the nearest cells)
+  or to the nearest free spot around it, instead of only the cell under the cursor tip.
+  Paperdoll and hotkey slots work as before.
 - Tab toggles permanent highlighting of interactive objects (Left Alt still highlights while
   held).
 - Mouse wheel turns logbook pages and scrolls the message history on the bottom bar.
