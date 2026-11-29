@@ -834,6 +834,12 @@ static tig_font_handle_t intgame_flare12_white_font;
 // 0x64C49C
 static tig_font_handle_t intgame_flare12_red_font;
 
+// REMASTER: Item tooltip (see `intgame_item_tooltip_show`).
+static tig_font_handle_t intgame_flare12_green_font;
+static tig_font_handle_t intgame_flare12_gray_font;
+static tig_window_handle_t intgame_item_tooltip_window = TIG_WINDOW_HANDLE_INVALID;
+static int64_t intgame_item_tooltip_obj = OBJ_HANDLE_NULL;
+
 // 0x64C4A0
 static tig_font_handle_t intgame_flare14_white_font;
 
@@ -1009,6 +1015,19 @@ bool intgame_init(GameInitInfo* init_info)
     font.color = tig_color_make(255, 0, 0);
     tig_font_create(&font, &intgame_flare12_red_font);
 
+    // REMASTER: Extra colors for the item tooltip.
+    font.flags = 0;
+    tig_art_interface_id_create(229, 0, 0, 0, &(font.art_id));
+    font.str = NULL;
+    font.color = tig_color_make(96, 220, 96);
+    tig_font_create(&font, &intgame_flare12_green_font);
+
+    font.flags = 0;
+    tig_art_interface_id_create(229, 0, 0, 0, &(font.art_id));
+    font.str = NULL;
+    font.color = tig_color_make(170, 165, 150);
+    tig_font_create(&font, &intgame_flare12_gray_font);
+
     font.flags = 0;
     tig_art_interface_id_create(229, 0, 0, 0, &(font.art_id));
     font.str = NULL;
@@ -1117,6 +1136,9 @@ void intgame_exit(void)
     tig_font_destroy(intgame_morph15_orange_font);
     tig_font_destroy(intgame_flare12_white_font);
     tig_font_destroy(intgame_flare12_red_font);
+    intgame_item_tooltip_hide();
+    tig_font_destroy(intgame_flare12_green_font);
+    tig_font_destroy(intgame_flare12_gray_font);
     tig_font_destroy(intgame_flare12_blue_font);
     tig_font_destroy(intgame_flare14_white_font);
     intgame_big_window_destroy();
@@ -7292,6 +7314,308 @@ void intgame_examine_item(int64_t pc_obj, int64_t item_obj, char* str)
                 intgame_flare12_red_font,
                 MSG_TEXT_HALIGN_RIGHT);
         }
+    }
+}
+
+// REMASTER: Item tooltip -----------------------------------------------------
+//
+// A small window next to the cursor while it rests on an item in the
+// inventory, loot or barter screens. It always lists the item's numbers (the
+// message box hides them when the item has a description), compares the item
+// with what the PC has equipped in the same slot, and shows its value. Magic
+// bonuses of unidentified items stay hidden, exactly like in the message box.
+
+#define ITEM_TOOLTIP_MAX_LINES 6
+#define ITEM_TOOLTIP_PADDING 5
+#define ITEM_TOOLTIP_LINE_SPACING 2
+#define ITEM_TOOLTIP_CURSOR_OFFSET 18
+
+typedef struct ItemTooltipLine {
+    char text[MAX_STRING];
+    tig_font_handle_t font;
+} ItemTooltipLine;
+
+// Whether magic adjustments of `obj` may be shown (same rule as the message box).
+static bool intgame_item_tooltip_magic_known(int64_t obj)
+{
+    return obj_field_int32_get(obj, OBJ_F_ITEM_MAGIC_TECH_COMPLEXITY) > 0
+        && item_is_identified(obj);
+}
+
+// Twice the average normal damage (keeps halves exact).
+static int intgame_item_tooltip_weapon_damage_x2(int64_t obj)
+{
+    int value = obj_arrayfield_int32_get(obj, OBJ_F_WEAPON_DAMAGE_LOWER_IDX, 0)
+        + obj_arrayfield_int32_get(obj, OBJ_F_WEAPON_DAMAGE_UPPER_IDX, 0);
+
+    if (intgame_item_tooltip_magic_known(obj)) {
+        value += 2 * obj_arrayfield_int32_get(obj, OBJ_F_WEAPON_MAGIC_DAMAGE_ADJ_IDX, 0);
+    }
+
+    return value;
+}
+
+static int intgame_item_tooltip_weapon_to_hit(int64_t obj)
+{
+    int value = obj_field_int32_get(obj, OBJ_F_WEAPON_BONUS_TO_HIT);
+
+    if (intgame_item_tooltip_magic_known(obj)) {
+        value += obj_field_int32_get(obj, OBJ_F_WEAPON_MAGIC_HIT_ADJ);
+    }
+
+    return value;
+}
+
+static int intgame_item_tooltip_armor_ac(int64_t obj)
+{
+    int value = obj_field_int32_get(obj, OBJ_F_ARMOR_AC_ADJ);
+
+    if (intgame_item_tooltip_magic_known(obj)) {
+        value += obj_field_int32_get(obj, OBJ_F_ARMOR_MAGIC_AC_ADJ);
+    }
+
+    return value;
+}
+
+static int intgame_item_tooltip_armor_dr(int64_t obj)
+{
+    int value = obj_arrayfield_int32_get(obj, OBJ_F_ARMOR_RESISTANCE_ADJ_IDX, RESISTANCE_TYPE_NORMAL);
+
+    if (intgame_item_tooltip_magic_known(obj)) {
+        value += obj_arrayfield_int32_get(obj, OBJ_F_ARMOR_MAGIC_RESISTANCE_ADJ_IDX, RESISTANCE_TYPE_NORMAL);
+    }
+
+    return value;
+}
+
+// Appends "<label> <+value>" to the "better" or "worse" list.
+static void intgame_item_tooltip_add_delta(char* better, char* worse, size_t maxlen, const char* label, const char* value, bool is_better)
+{
+    char* dst = is_better ? better : worse;
+
+    if (dst[0] != '\0') {
+        SDL_strlcat(dst, ", ", maxlen);
+    }
+    SDL_strlcat(dst, label, maxlen);
+    SDL_strlcat(dst, " ", maxlen);
+    SDL_strlcat(dst, value, maxlen);
+}
+
+// Builds the comparison lines against `equipped_obj` (same type and slot).
+static int intgame_item_tooltip_compare(int64_t item_obj, int64_t equipped_obj, ItemTooltipLine* lines)
+{
+    char better[MAX_STRING] = "";
+    char worse[MAX_STRING] = "";
+    char value[32];
+    int cnt = 0;
+    int delta;
+
+    if (obj_field_int32_get(item_obj, OBJ_F_TYPE) == OBJ_TYPE_WEAPON) {
+        delta = intgame_item_tooltip_weapon_damage_x2(item_obj) - intgame_item_tooltip_weapon_damage_x2(equipped_obj);
+        if (delta != 0) {
+            snprintf(value, sizeof(value), "%+d%s", delta / 2, (delta % 2) != 0 ? ".5" : "");
+            if (delta < 0 && delta / 2 == 0) {
+                SDL_strlcpy(value, "-0.5", sizeof(value));
+            }
+            intgame_item_tooltip_add_delta(better, worse, sizeof(better), "Damage", value, delta > 0);
+        }
+
+        delta = intgame_item_tooltip_weapon_to_hit(item_obj) - intgame_item_tooltip_weapon_to_hit(equipped_obj);
+        if (delta != 0) {
+            snprintf(value, sizeof(value), "%+d", delta);
+            intgame_item_tooltip_add_delta(better, worse, sizeof(better), "To-hit", value, delta > 0);
+        }
+    } else {
+        delta = intgame_item_tooltip_armor_ac(item_obj) - intgame_item_tooltip_armor_ac(equipped_obj);
+        if (delta != 0) {
+            snprintf(value, sizeof(value), "%+d", delta);
+            intgame_item_tooltip_add_delta(better, worse, sizeof(better), "AC", value, delta > 0);
+        }
+
+        delta = intgame_item_tooltip_armor_dr(item_obj) - intgame_item_tooltip_armor_dr(equipped_obj);
+        if (delta != 0) {
+            snprintf(value, sizeof(value), "%+d%%", delta);
+            intgame_item_tooltip_add_delta(better, worse, sizeof(better), "Damage resistance", value, delta > 0);
+        }
+    }
+
+    if (better[0] == '\0' && worse[0] == '\0') {
+        SDL_strlcpy(lines[cnt].text, "Same as equipped", sizeof(lines[cnt].text));
+        lines[cnt].font = intgame_flare12_gray_font;
+        cnt++;
+        return cnt;
+    }
+
+    if (better[0] != '\0') {
+        snprintf(lines[cnt].text, sizeof(lines[cnt].text), "Better: %s", better);
+        lines[cnt].font = intgame_flare12_green_font;
+        cnt++;
+    }
+
+    if (worse[0] != '\0') {
+        snprintf(lines[cnt].text, sizeof(lines[cnt].text), "Worse: %s", worse);
+        lines[cnt].font = intgame_flare12_red_font;
+        cnt++;
+    }
+
+    return cnt;
+}
+
+void intgame_item_tooltip_hide(void)
+{
+    if (intgame_item_tooltip_window != TIG_WINDOW_HANDLE_INVALID) {
+        tig_window_destroy(intgame_item_tooltip_window);
+        intgame_item_tooltip_window = TIG_WINDOW_HANDLE_INVALID;
+    }
+    intgame_item_tooltip_obj = OBJ_HANDLE_NULL;
+}
+
+// Shows the tooltip for `item_obj` next to (`x`, `y`) in interface space.
+// `pc_obj` is the character whose equipment is used for the comparison.
+void intgame_item_tooltip_show(int64_t pc_obj, int64_t item_obj, int x, int y)
+{
+    ItemTooltipLine lines[ITEM_TOOLTIP_MAX_LINES];
+    int cnt = 0;
+    int obj_type;
+    int location;
+    int64_t equipped_obj;
+    int worth;
+    int index;
+    int width = 0;
+    int height = 0;
+    int line_heights[ITEM_TOOLTIP_MAX_LINES];
+    int screen_width;
+    int screen_height;
+    TigFont font_desc;
+    TigWindowData window_data;
+    TigRect rect;
+
+    if (item_obj == OBJ_HANDLE_NULL || pc_obj == OBJ_HANDLE_NULL) {
+        intgame_item_tooltip_hide();
+        return;
+    }
+
+    if (intgame_item_tooltip_window != TIG_WINDOW_HANDLE_INVALID
+        && intgame_item_tooltip_obj == item_obj) {
+        return;
+    }
+
+    intgame_item_tooltip_hide();
+
+    obj_type = obj_field_int32_get(item_obj, OBJ_F_TYPE);
+    if (obj_type == OBJ_TYPE_GOLD
+        || obj_type == OBJ_TYPE_KEY
+        || obj_type == OBJ_TYPE_KEY_RING) {
+        return;
+    }
+
+    if (obj_type == OBJ_TYPE_WEAPON || obj_type == OBJ_TYPE_ARMOR) {
+        if (obj_type == OBJ_TYPE_WEAPON) {
+            format_weapon_stats(item_obj, lines[cnt].text, sizeof(lines[cnt].text));
+        } else {
+            format_armor_stats(item_obj, lines[cnt].text, sizeof(lines[cnt].text));
+        }
+        if (lines[cnt].text[0] != '\0') {
+            lines[cnt].font = intgame_flare12_white_font;
+            cnt++;
+        }
+
+        location = item_location_get(item_obj);
+        equipped_obj = location != -1 ? item_wield_get(pc_obj, location) : OBJ_HANDLE_NULL;
+
+        if (equipped_obj == item_obj) {
+            SDL_strlcpy(lines[cnt].text, "Equipped", sizeof(lines[cnt].text));
+            lines[cnt].font = intgame_flare12_gray_font;
+            cnt++;
+        } else if (equipped_obj != OBJ_HANDLE_NULL
+            && obj_field_int32_get(equipped_obj, OBJ_F_TYPE) == obj_type) {
+            cnt += intgame_item_tooltip_compare(item_obj, equipped_obj, &(lines[cnt]));
+        } else if (location != -1) {
+            SDL_strlcpy(lines[cnt].text, "Nothing equipped in this slot", sizeof(lines[cnt].text));
+            lines[cnt].font = intgame_flare12_gray_font;
+            cnt++;
+        }
+    }
+
+    worth = item_worth(item_obj);
+    if (worth > 0 && cnt < ITEM_TOOLTIP_MAX_LINES) {
+        snprintf(lines[cnt].text, sizeof(lines[cnt].text), "Value: %d", worth);
+        lines[cnt].font = intgame_flare12_gray_font;
+        cnt++;
+    }
+
+    if (cnt == 0) {
+        return;
+    }
+
+    // Measure.
+    for (index = 0; index < cnt; index++) {
+        tig_font_push(lines[index].font);
+        font_desc.str = lines[index].text;
+        font_desc.width = 0;
+        font_desc.height = 0;
+        tig_font_measure(&font_desc);
+        tig_font_pop();
+
+        if (font_desc.width > width) {
+            width = font_desc.width;
+        }
+        line_heights[index] = font_desc.height;
+        height += font_desc.height + (index > 0 ? ITEM_TOOLTIP_LINE_SPACING : 0);
+    }
+
+    width += ITEM_TOOLTIP_PADDING * 2;
+    height += ITEM_TOOLTIP_PADDING * 2;
+
+    // Place it below-right of the cursor, flipped when it would leave the
+    // screen.
+    tig_window_screen_size(&screen_width, &screen_height);
+
+    window_data.rect.x = x + ITEM_TOOLTIP_CURSOR_OFFSET;
+    window_data.rect.y = y + ITEM_TOOLTIP_CURSOR_OFFSET;
+    if (window_data.rect.x + width > screen_width) {
+        window_data.rect.x = x - ITEM_TOOLTIP_CURSOR_OFFSET / 2 - width;
+    }
+    if (window_data.rect.y + height > screen_height) {
+        window_data.rect.y = y - ITEM_TOOLTIP_CURSOR_OFFSET / 2 - height;
+    }
+    if (window_data.rect.x < 0) {
+        window_data.rect.x = 0;
+    }
+    if (window_data.rect.y < 0) {
+        window_data.rect.y = 0;
+    }
+    window_data.rect.width = width;
+    window_data.rect.height = height;
+    window_data.flags = TIG_WINDOW_ALWAYS_ON_TOP;
+    window_data.background_color = tig_color_make(24, 19, 14);
+    window_data.color_key = 0;
+    window_data.message_filter = NULL;
+
+    if (tig_window_create(&window_data, &intgame_item_tooltip_window) != TIG_OK) {
+        intgame_item_tooltip_window = TIG_WINDOW_HANDLE_INVALID;
+        return;
+    }
+
+    intgame_item_tooltip_obj = item_obj;
+
+    // Frame.
+    rect.x = 0;
+    rect.y = 0;
+    rect.width = width;
+    rect.height = height;
+    tig_window_box(intgame_item_tooltip_window, &rect, tig_color_make(150, 118, 64));
+
+    // Text.
+    rect.x = ITEM_TOOLTIP_PADDING;
+    rect.y = ITEM_TOOLTIP_PADDING;
+    rect.width = width - ITEM_TOOLTIP_PADDING * 2;
+    for (index = 0; index < cnt; index++) {
+        rect.height = line_heights[index];
+        tig_font_push(lines[index].font);
+        tig_window_text_write(intgame_item_tooltip_window, lines[index].text, &rect);
+        tig_font_pop();
+        rect.y += line_heights[index] + ITEM_TOOLTIP_LINE_SPACING;
     }
 }
 

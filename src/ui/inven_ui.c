@@ -1113,6 +1113,9 @@ void inven_ui_destroy(void)
         return;
     }
 
+    // REMASTER: Remove the item tooltip with the inventory.
+    intgame_item_tooltip_hide();
+
     inven_ui_created = false;
     sub_4A53B0(inven_ui_pc_obj, 0);
 
@@ -1427,6 +1430,13 @@ static inline void inven_ui_message_filter_handle_mouse_idle(int x, int y)
                 dword_681440 = -1;
                 redraw_inven(false);
             }
+        }
+
+        // REMASTER: Show the item tooltip while the cursor rests on an item.
+        if (qword_681458 != OBJ_HANDLE_NULL) {
+            intgame_item_tooltip_show(inven_ui_pc_obj, qword_681458, x, y);
+        } else {
+            intgame_item_tooltip_hide();
         }
     }
 }
@@ -2172,6 +2182,12 @@ bool inven_ui_message_filter(TigMessage* msg)
         }
         break;
     case TIG_MESSAGE_MOUSE:
+        // REMASTER: The item tooltip only shows while the mouse rests; any
+        // other mouse event removes it so it never covers what is clicked.
+        if (msg->data.mouse.event != TIG_MESSAGE_MOUSE_IDLE) {
+            intgame_item_tooltip_hide();
+        }
+
         if (msg->data.mouse.event == TIG_MESSAGE_MOUSE_IDLE) {
             // 0x573C80
             inven_ui_message_filter_handle_mouse_idle(msg->data.mouse.x, msg->data.mouse.y);

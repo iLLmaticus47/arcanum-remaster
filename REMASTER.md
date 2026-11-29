@@ -31,6 +31,13 @@ You must own Arcanum to play. This repository contains no game data.
   (default 1.3; `auto` fills the screen height with the 800x600 layout; `off` disables it).
   The file is created with comments on first start. `-uiscale:<number|auto|off>` overrides
   it for one run. F12 screenshots contain both layers.
+- Item tooltip: resting the cursor on an item in the inventory, loot or barter screen shows
+  its numbers (also for items with a description), a comparison with the item equipped in
+  the same slot (better in green, worse in red) and its value. Magic bonuses of unidentified
+  items stay hidden.
+- Tab toggles permanent highlighting of interactive objects (Left Alt still highlights while
+  held).
+- Mouse wheel turns logbook pages and scrolls the message history on the bottom bar.
 - Test mode `-roundtrip:<dst slot>:<save>`: loads a save, writes it back and exits.
 - Developer switch `-autoload:<save>` (must be last): loads a save straight from the main menu.
 
