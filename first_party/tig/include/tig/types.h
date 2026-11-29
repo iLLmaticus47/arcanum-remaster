@@ -149,6 +149,10 @@ typedef struct TigInitInfo {
     // rendering only), so high-resolution interface art can be shown. Off:
     // the interface is drawn at its own size as before.
     bool ui_hd;
+
+    // REMASTER: Strength of the contrast-adaptive sharpening of the world layer
+    // with the smooth filter (0 = off, 1 = strongest).
+    float sharpen;
 } TigInitInfo;
 
 #ifdef __cplusplus

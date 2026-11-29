@@ -37,6 +37,10 @@ You must own Arcanum to play. This repository contains no game data.
   detail. `Filter = smooth|sharp` in `remaster.ini` (`-filter:` overrides). If the GPU
   renderer is unavailable the game falls back to the sharp filter. F12 then saves the final
   picture as shown. Rebuild the shader header with `remaster/shaders/build-shaders.ps1`.
+- World sharpening: after stretching, the world is sharpened with the contrast-adaptive
+  RCAS pass of AMD FSR 1 (MIT license), which restores detail lost to stretching without
+  halos. `Sharpen = 0..1` in `remaster.ini` (default 0.6, 0 = off; `-sharpen:` overrides).
+  The interface is not sharpened.
 - HD interface (`UiHD = on` in `remaster.ini`, `-uihd:on|off`): interface windows are drawn
   into buffers twice their size. Art blitted plainly into them is taken from
   `hd\<art path>_f<frame>.bmp` when present (32-bit with alpha, exactly 2x), otherwise the

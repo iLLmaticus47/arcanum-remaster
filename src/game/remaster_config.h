@@ -21,6 +21,10 @@ typedef struct RemasterConfig {
 
     // Draw the interface at twice its size internally (for HD interface art).
     bool ui_hd;
+
+    // Strength of the contrast-adaptive sharpening applied to the world after
+    // stretching (0 = off, 1 = strongest).
+    float sharpen;
 } RemasterConfig;
 
 void remaster_config_load(void);

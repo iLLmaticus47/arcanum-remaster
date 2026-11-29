@@ -286,6 +286,15 @@ int main(int argc, char** argv)
             init_info.upscale_filter = 1;
         }
 
+        // REMASTER: World sharpening (remaster.ini `Sharpen`, `-sharpen:<0..1>`).
+        init_info.sharpen = remaster_config->sharpen;
+        {
+            const char* sharpen_arg = strstr(lpCmdLine, "-sharpen:");
+            if (sharpen_arg != NULL) {
+                init_info.sharpen = SDL_clamp((float)atof(sharpen_arg + 9), 0.0f, 1.0f);
+            }
+        }
+
         // REMASTER: HD interface buffers (remaster.ini `UiHD`, `-uihd:on|off`).
         init_info.ui_hd = remaster_config->ui_hd;
         if (strstr(lpCmdLine, "-uihd:on") != NULL) {

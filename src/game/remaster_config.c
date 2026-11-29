@@ -23,6 +23,7 @@ void remaster_config_load(void)
     remaster_config.ui_scale = 1.5f;
     remaster_config.filter = 1;
     remaster_config.ui_hd = false;
+    remaster_config.sharpen = 0.6f;
 
     stream = fopen(REMASTER_CONFIG_PATH, "rt");
     if (stream == NULL) {
@@ -70,6 +71,19 @@ void remaster_config_parse_line(char* line)
             remaster_config.ui_hd = true;
         } else if (SDL_strcasecmp(value, "off") == 0 || SDL_strcmp(value, "0") == 0) {
             remaster_config.ui_hd = false;
+    remaster_config.sharpen = 0.6f;
+        }
+        return;
+    }
+
+    if (SDL_strcasecmp(key, "Sharpen") == 0) {
+        if (SDL_strcasecmp(value, "off") == 0) {
+            remaster_config.sharpen = 0.0f;
+        } else {
+            number = strtof(value, &end);
+            if (end != value && number >= 0.0f && number <= 1.0f) {
+                remaster_config.sharpen = number;
+            }
         }
         return;
     }
@@ -135,7 +149,15 @@ void remaster_config_write_default(void)
           "; Filter: how the picture is stretched to the screen.\n"
           ";   smooth = high-quality resampling on the GPU (default)\n"
           ";   sharp  = crisp pixel scaling\n"
-          "Filter = smooth\n",
+          "Filter = smooth\n"
+          "\n"
+          "; Sharpen: restores detail lost when the world is stretched (smooth filter\n"
+          "; only). 0 = off, 1 = strongest; 0.6 is the default.\n"
+          "Sharpen = 0.6\n"
+          "\n"
+          "; UiHD: draw the interface at twice its size internally (sharp text, and\n"
+          "; HD interface art if you built it). on / off\n"
+          "UiHD = off\n",
         stream);
 
     fclose(stream);

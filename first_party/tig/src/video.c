@@ -1620,7 +1620,7 @@ typedef struct TigVideoUpscaleUniforms {
     float params[4];
 } TigVideoUpscaleUniforms;
 
-static SDL_GPURenderState* tig_video_upscale_state_create(SDL_Renderer* renderer, int width, int height, bool opaque)
+static SDL_GPURenderState* tig_video_upscale_state_create(SDL_Renderer* renderer, int width, int height, bool opaque, float sharpen)
 {
     SDL_GPURenderStateCreateInfo info;
     SDL_GPURenderState* state;
@@ -1638,6 +1638,7 @@ static SDL_GPURenderState* tig_video_upscale_state_create(SDL_Renderer* renderer
     uniforms.source_size[0] = (float)width;
     uniforms.source_size[1] = (float)height;
     uniforms.params[0] = opaque ? 1.0f : 0.0f;
+    uniforms.params[1] = sharpen;
 
     if (!SDL_SetGPURenderStateFragmentUniforms(state, 0, &uniforms, sizeof(uniforms))) {
         SDL_DestroyGPURenderState(state);
@@ -1681,11 +1682,14 @@ bool tig_video_upscale_init(SDL_Renderer* renderer, SDL_Texture* ui_texture, SDL
         return false;
     }
 
-    tig_video_state.upscale_world_state = tig_video_upscale_state_create(renderer, init_info->world_width, init_info->world_height, true);
+    // Only the world is sharpened: the interface has its own HD path and
+    // transparent edges.
+    tig_video_state.upscale_world_state = tig_video_upscale_state_create(renderer, init_info->world_width, init_info->world_height, true, init_info->sharpen);
     tig_video_state.upscale_ui_state = tig_video_upscale_state_create(renderer,
         init_info->width * tig_video_state.ui_hd_scale,
         init_info->height * tig_video_state.ui_hd_scale,
-        false);
+        false,
+        0.0f);
     if (tig_video_state.upscale_world_state == NULL || tig_video_state.upscale_ui_state == NULL) {
         tig_video_upscale_exit();
         return false;
