@@ -38,6 +38,8 @@ using System.Runtime.InteropServices;
 
 public static class ArcanumHd
 {
+    public static int MinFrameSize = 24;
+
     public class DatEntry { public string Name; public int Flags, Size, CompressedSize, Offset; public string Archive; public long Base; }
 
     public static List<DatEntry> ListDat(string path)
@@ -140,6 +142,9 @@ public static class ArcanumHd
                 }
                 if (fw <= 0 || fh <= 0) continue;
                 if (rotations > 1 && r > 0) continue; // interface art: rotations repeat
+                // Tiny frames (digits, arrows, small icons) gain nothing from AI
+                // upscaling and come out distorted; the game keeps the originals.
+                if (fw < MinFrameSize || fh < MinFrameSize) continue;
                 WritePng(pix, fw, fh, pal, Path.Combine(outDir, prefix + "__r" + r + "__f" + f + ".png"));
                 written++;
             }
@@ -204,6 +209,36 @@ public static class ArcanumHd
         File.WriteAllBytes(path + ".mask", mask);
     }
 
+    // Quality check: scales the upscaled image back to the original size and
+    // returns the mean absolute RGB difference over opaque pixels (0-255).
+    // A failed upscale (blank or noise) differs a lot from the original.
+    public static double Difference(string inputPng, string upscaledPng, string maskPath)
+    {
+        byte[] mask = File.ReadAllBytes(maskPath);
+        int w = BitConverter.ToInt32(mask, 0), h = BitConverter.ToInt32(mask, 4);
+        using (var orig = new Bitmap(inputPng))
+        using (var up = Image.FromFile(upscaledPng))
+        using (var small = new Bitmap(w, h, PixelFormat.Format32bppArgb))
+        {
+            using (var g = Graphics.FromImage(small))
+            {
+                g.InterpolationMode = System.Drawing.Drawing2D.InterpolationMode.HighQualityBicubic;
+                g.PixelOffsetMode = System.Drawing.Drawing2D.PixelOffsetMode.HighQuality;
+                g.DrawImage(up, new Rectangle(0, 0, w, h));
+            }
+            long sum = 0; long n = 0;
+            for (int y = 0; y < h; y++)
+                for (int x = 0; x < w; x++)
+                {
+                    if (mask[8 + y * w + x] == 0) continue;
+                    Color a = orig.GetPixel(x, y), b = small.GetPixel(x, y);
+                    sum += Math.Abs(a.R - b.R) + Math.Abs(a.G - b.G) + Math.Abs(a.B - b.B);
+                    n += 3;
+                }
+            return n == 0 ? 0 : (double)sum / n;
+        }
+    }
+
     // Scales an upscaled frame to exactly 2x, applies the original mask
     // (nearest) and writes a 32-bit BMP with alpha (BITMAPV4 header).
     public static void Finish(string upscaledPng, string maskPath, string outBmp)
@@ -264,7 +299,9 @@ $archives += @(Get-ChildItem (Join-Path $GameDir "modules") -File |
 $latest = @{}
 foreach ($a in $archives) {
     foreach ($e in [ArcanumHd]::ListDat($a.FullName)) {
-        if ($e.Size -gt 0 -and $e.Name -like $Filter) { $latest[$e.Name.ToLower()] = $e }
+        # Fonts are excluded: AI upscaling distorts tiny glyphs, and text is
+        # drawn by a separate path.
+        if ($e.Size -gt 0 -and $e.Name -like $Filter -and $e.Name -notmatch 'font') { $latest[$e.Name.ToLower()] = $e }
     }
 }
 Write-Host "Interface art files: $($latest.Count)"
@@ -282,13 +319,53 @@ foreach ($e in $latest.Values) {
 Write-Host "Frames decoded: $frames"
 
 # 3. Upscale (whole folder at once, on the GPU).
-if (-not $SkipUpscale) {
+function Invoke-RealEsrgan([string] $in, [string] $out, [int] $tile) {
     # Real-ESRGAN prints progress to stderr; judge it by its exit code only.
     $ErrorActionPreference = 'Continue'
-    & $RealEsrgan -i $inDir -o $upDir -n $Model -s 4 -f png 2>&1 | Out-Null
+    & $RealEsrgan -i $in -o $out -n $Model -s 4 -t $tile -f png 2>&1 | Out-Null
     $code = $LASTEXITCODE
     $ErrorActionPreference = 'Stop'
-    if ($code -ne 0) { throw "Real-ESRGAN failed ($code)" }
+    return $code
+}
+
+# Long runs can lose the GPU ("vkQueueSubmit failed") and then silently write
+# blank images, so: small batches, small tiles, a quality check per frame and a
+# single-file retry. Frames that still fail are left out (the game then uses
+# the original art).
+$MaxDifference = 30
+if (-not $SkipUpscale) {
+    $chunkRoot = Join-Path $WorkDir "chunks"
+    Remove-Item $chunkRoot -Recurse -Force -ErrorAction SilentlyContinue
+    $inputs = @(Get-ChildItem $inDir -Filter "*.png")
+    $chunkSize = 150
+    for ($c = 0; $c * $chunkSize -lt $inputs.Count; $c++) {
+        $chunkDir = Join-Path $chunkRoot $c
+        New-Item -ItemType Directory -Force $chunkDir | Out-Null
+        $inputs | Select-Object -Skip ($c * $chunkSize) -First $chunkSize | ForEach-Object { Copy-Item $_.FullName $chunkDir }
+        $code = Invoke-RealEsrgan $chunkDir $upDir 256
+        Write-Host ("Batch {0}/{1}: exit {2}" -f ($c + 1), [math]::Ceiling($inputs.Count / $chunkSize), $code)
+        Remove-Item $chunkDir -Recurse -Force
+    }
+}
+
+$bad = @()
+foreach ($png in Get-ChildItem $inDir -Filter "*.png") {
+    $up = Join-Path $upDir $png.Name
+    if (-not (Test-Path $up) -or [ArcanumHd]::Difference($png.FullName, $up, "$($png.FullName).mask") -gt $MaxDifference) {
+        $bad += $png
+    }
+}
+Write-Host "Frames failing the quality check: $($bad.Count)"
+
+$retryDir = Join-Path $WorkDir "retry"
+foreach ($png in $bad) {
+    $up = Join-Path $upDir $png.Name
+    Remove-Item $up -ErrorAction SilentlyContinue
+    $code = Invoke-RealEsrgan $png.FullName $up 128
+    if ($code -ne 0 -or -not (Test-Path $up) -or [ArcanumHd]::Difference($png.FullName, $up, "$($png.FullName).mask") -gt $MaxDifference) {
+        Remove-Item $up -ErrorAction SilentlyContinue
+        Write-Host "  still failing, skipped: $($png.Name)"
+    }
 }
 
 # 4. Finish into <game>\hd\.
