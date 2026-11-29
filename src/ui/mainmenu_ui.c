@@ -1369,6 +1369,15 @@ static int dword_64C440;
 // 0x64C444
 static bool mainmenu_ui_gsi_loaded;
 
+// REMASTER: Save to load as soon as the main menu opens (see `-autoload:`).
+static char mainmenu_ui_autoload_name[256];
+
+void mainmenu_ui_set_autoload(const char* gsi_name)
+{
+    strncpy(mainmenu_ui_autoload_name, gsi_name, sizeof(mainmenu_ui_autoload_name) - 1);
+    mainmenu_ui_autoload_name[sizeof(mainmenu_ui_autoload_name) - 1] = '\0';
+}
+
 // 0x64C448
 static int mainmenu_ui_progressbar_max_value;
 
@@ -1738,6 +1747,27 @@ bool mainmenu_ui_handle(void)
     }
 
     broadcast_ui_close();
+
+    // REMASTER: `-autoload:<gsi name>` (developer switch) loads that save
+    // through the regular Load Game path as soon as the main menu opens.
+    if (mainmenu_ui_autoload_name[0] != '\0' && mainmenu_ui_active) {
+        char slot[9];
+
+        memset(&mainmenu_ui_gsi, 0, sizeof(mainmenu_ui_gsi));
+        if (gamelib_saveinfo_load(mainmenu_ui_autoload_name, &mainmenu_ui_gsi)) {
+            mainmenu_ui_gsi_loaded = true;
+            strncpy(slot, mainmenu_ui_autoload_name, 8);
+            slot[8] = '\0';
+            sub_5432B0(slot);
+            if (mainmenu_ui_gsi_loaded) {
+                gamelib_saveinfo_exit(&mainmenu_ui_gsi);
+                mainmenu_ui_gsi_loaded = false;
+            }
+        } else {
+            tig_debug_printf("autoload: cannot read save info %s\n", mainmenu_ui_autoload_name);
+        }
+        mainmenu_ui_autoload_name[0] = '\0';
+    }
 
     while (mainmenu_ui_active) {
         tig_ping();

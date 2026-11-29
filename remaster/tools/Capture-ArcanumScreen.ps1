@@ -1,0 +1,91 @@
+<#
+.SYNOPSIS
+  Starts the remaster windowed, optionally loads a save and presses keys, then saves a screenshot.
+.DESCRIPTION
+  Developer tool for checking UI changes. Uses `-window` and `-autoload:<save>`.
+  The game window is brought to the front while capturing, then the game is closed
+  (nothing is saved).
+.EXAMPLE
+  .\Capture-ArcanumScreen.ps1 -Save "Slot0006nastavak" -Out shot.png
+  .\Capture-ArcanumScreen.ps1 -Save "Slot0006nastavak" -Keys "I" -Out inventory.png
+  .\Capture-ArcanumScreen.ps1 -Out mainmenu.png          # main menu, no save
+#>
+param(
+    [string] $GameDir = "D:\ArcanumRemaster\game\Arcanum",
+    [string] $Exe = "arcanum-ce.exe",
+    [string] $Save,
+    [string[]] $Keys = @(),          # e.g. "I", "C", "L", "W", "ESCAPE", "TAB", "F1"...
+    [int] $LoadWaitSec = 12,
+    [int] $KeyWaitMs = 1500,
+    [string[]] $ExtraArgs = @(),
+    [Parameter(Mandatory)] [string] $Out
+)
+
+$ErrorActionPreference = 'Stop'
+Add-Type -AssemblyName System.Drawing
+Add-Type @"
+using System;
+using System.Runtime.InteropServices;
+public static class ArcWin {
+    [StructLayout(LayoutKind.Sequential)] public struct RECT { public int Left, Top, Right, Bottom; }
+    [DllImport("user32.dll")] public static extern bool SetProcessDPIAware();
+    [DllImport("user32.dll")] public static extern bool GetClientRect(IntPtr h, out RECT r);
+    [DllImport("user32.dll")] public static extern bool ClientToScreen(IntPtr h, ref System.Drawing.Point p);
+    [DllImport("user32.dll")] public static extern bool SetForegroundWindow(IntPtr h);
+    [DllImport("user32.dll")] public static extern void keybd_event(byte vk, byte scan, uint flags, UIntPtr extra);
+    [DllImport("user32.dll")] public static extern uint MapVirtualKey(uint code, uint mapType);
+    [DllImport("user32.dll")] public static extern bool PrintWindow(IntPtr h, IntPtr hdc, uint flags);
+    [DllImport("user32.dll")] public static extern IntPtr GetForegroundWindow();
+}
+"@ -ReferencedAssemblies System.Drawing
+[ArcWin]::SetProcessDPIAware() | Out-Null
+
+$vk = @{ ESCAPE = 0x1B; TAB = 0x09; ENTER = 0x0D; SPACE = 0x20; ALT = 0x12 }
+1..12 | ForEach-Object { $vk["F$_"] = 0x6F + $_ }
+
+$gameArgs = @("-window", "-nosound") + $ExtraArgs
+if ($Save) { $gameArgs += "-autoload:$Save" }
+$p = Start-Process -FilePath (Join-Path $GameDir $Exe) -WorkingDirectory $GameDir -PassThru -ArgumentList $gameArgs
+try {
+    $deadline = (Get-Date).AddSeconds(30)
+    while ($p.MainWindowHandle -eq 0 -and (Get-Date) -lt $deadline) { Start-Sleep -Milliseconds 250; $p.Refresh() }
+    if ($p.MainWindowHandle -eq 0) { throw "Game window did not appear" }
+    $h = $p.MainWindowHandle
+    Start-Sleep -Seconds $LoadWaitSec
+    [ArcWin]::SetForegroundWindow($h) | Out-Null
+    Start-Sleep -Milliseconds 500
+
+    # Key presses go to whatever window is in front, so only send them to the game.
+    if ($Keys.Count -gt 0 -and [ArcWin]::GetForegroundWindow() -ne $h) {
+        throw "Game window is not in front; not sending keys (they would go to another program)."
+    }
+
+    foreach ($k in $Keys) {
+        if ([ArcWin]::GetForegroundWindow() -ne $h) { throw "Game window lost focus; stopped sending keys." }
+        $code = if ($vk.ContainsKey($k.ToUpper())) { $vk[$k.ToUpper()] } else { [int][char]$k.ToUpper() }
+        $scan = [byte][ArcWin]::MapVirtualKey($code, 0)
+        [ArcWin]::keybd_event([byte]$code, $scan, 0, [UIntPtr]::Zero)
+        Start-Sleep -Milliseconds 80
+        [ArcWin]::keybd_event([byte]$code, $scan, 2, [UIntPtr]::Zero)
+        Start-Sleep -Milliseconds $KeyWaitMs
+    }
+
+    # Capture only the game window's own content (never whatever else is on screen).
+    # PW_CLIENTONLY (1) | PW_RENDERFULLCONTENT (2) also works for GPU-rendered windows.
+    $r = New-Object ArcWin+RECT
+    [ArcWin]::GetClientRect($h, [ref]$r) | Out-Null
+    $w = $r.Right - $r.Left; $hgt = $r.Bottom - $r.Top
+    $bmp = New-Object System.Drawing.Bitmap $w, $hgt
+    $g = [System.Drawing.Graphics]::FromImage($bmp)
+    $hdc = $g.GetHdc()
+    $ok = [ArcWin]::PrintWindow($h, $hdc, 3)
+    $g.ReleaseHdc($hdc)
+    $g.Dispose()
+    if (-not $ok) { $bmp.Dispose(); throw "PrintWindow failed" }
+    $bmp.Save($Out, [System.Drawing.Imaging.ImageFormat]::Png)
+    $bmp.Dispose()
+    Write-Host "Saved $Out (${w}x$hgt)"
+}
+finally {
+    if (-not $p.HasExited) { $p.Kill() }
+}

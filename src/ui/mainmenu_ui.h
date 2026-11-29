@@ -77,6 +77,7 @@ MainMenuWindowType mainmenu_ui_pop_window_stack(void);
 void mainmenu_ui_push_window_stack(MainMenuWindowType window_type);
 bool sub_543220(void);
 bool mainmenu_ui_roundtrip_save(const char* gsi_name, const char* dst_slot);
+void mainmenu_ui_set_autoload(const char* gsi_name);
 void mainmenu_ui_create_window(void);
 void mainmenu_ui_create_window_func(bool should_display);
 bool mainmenu_ui_process_callback(TimeEvent* timeevent);

@@ -21,7 +21,19 @@ You must own Arcanum to play. This repository contains no game data.
   (`wmap_rnd_init`), so each table only produced its first encounter.
 - Fix: random encounter trigger counts were saved into record 0 only, with the rest of the
   array left uninitialized (`wmap_rnd_save`). Saves now match the original game byte for byte.
+- Fix: duplicated buttons on the bottom bar after the main menu was opened (load, Esc menu).
+  `tig_window_move` moved a window but not its buttons, and only redrew hidden windows.
+- Sharper image when the game is stretched to the screen: pixel-art scaling instead of
+  linear filtering, so the bitmap fonts stay readable at non-integer factors (e.g. 1.5x).
 - Test mode `-roundtrip:<dst slot>:<save>`: loads a save, writes it back and exits.
+- Developer switch `-autoload:<save>` (must be last): loads a save straight from the main menu.
+
+## Developer tools (`remaster/tools`)
+
+- `Capture-ArcanumScreen.ps1` starts the game windowed, optionally loads a save and presses
+  keys, and saves a screenshot of the game window only.
+- `Get-ArcanumDatEntries.ps1` lists or extracts files from `.dat` archives.
+- `ConvertFrom-ArcanumArt.ps1` renders a frame of an `.ART` file to PNG.
 
 ## Save compatibility test
 

@@ -342,7 +342,12 @@ int main(int argc, char** argv)
         return ok ? EXIT_SUCCESS : EXIT_FAILURE;
     }
 
-    if (highres_config->intro) {
+    // REMASTER: `-autoload:<gsi name>` (developer switch, must be last) skips
+    // the intro and loads that save straight from the main menu.
+    pch = strstr(lpCmdLine, "-autoload:");
+    if (pch != NULL) {
+        mainmenu_ui_set_autoload(pch + 10);
+    } else if (highres_config->intro) {
         gmovie_play(8, GAME_MOVIE_NO_FINAL_FLIP, 0);
     }
 
