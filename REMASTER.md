@@ -1,0 +1,37 @@
+# Arcanum Remaster
+
+This is a **modified version** of [Arcanum Community Edition](https://github.com/alexbatalov/arcanum-ce)
+by Alexander Batalov, distributed under the same [Sustainable Use License](LICENSE.md).
+Every change to upstream code is marked with a `REMASTER:` comment.
+
+You must own Arcanum to play. This repository contains no game data.
+
+## Goals
+
+- Quality-of-life improvements and better graphics, opt-in, without changing the game's feel.
+- **Full save compatibility in both directions**: saves from the original `Arcanum.exe`
+  (including the Unofficial Arcanum Patch) load in the remaster, and saves from the remaster
+  load in the original. The save format is never changed.
+- 32-bit (x86) builds only for now: some save modules are raw struct dumps, so a 64-bit
+  build would change their layout.
+
+## Changes from upstream
+
+- Fix: random encounter tables parsed every entry from the table's first line
+  (`wmap_rnd_init`), so each table only produced its first encounter.
+- Fix: random encounter trigger counts were saved into record 0 only, with the rest of the
+  array left uninitialized (`wmap_rnd_save`). Saves now match the original game byte for byte.
+- Test mode `-roundtrip:<dst slot>:<save>`: loads a save, writes it back and exits.
+
+## Save compatibility test
+
+`remaster/tools/Test-SaveRoundtrip.ps1` runs every save in the game folder through the engine
+and compares the result with a reference (golden master) made by a build that was checked
+against the original game by hand.
+
+```powershell
+.\remaster\tools\Test-SaveRoundtrip.ps1 -Baseline   # once, with a verified build
+.\remaster\tools\Test-SaveRoundtrip.ps1             # after every change; must print PASS
+```
+
+`remaster/tools/Expand-ArcanumSave.ps1` unpacks a save archive (`.tfai`/`.tfaf`) into a folder.

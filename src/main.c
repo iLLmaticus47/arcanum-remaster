@@ -56,6 +56,21 @@ static void handle_mouse_scroll(void);
 static void handle_keyboard_scroll(void);
 static void build_cmd_line(char* dst, size_t size, int argc, char** argv);
 
+// REMASTER: Save roundtrip test mode state (see `-roundtrip:` in `main`).
+static const char* roundtrip_arg;
+static FILE* roundtrip_log;
+
+static void SDLCALL roundtrip_log_output(void* userdata, int category, SDL_LogPriority priority, const char* message)
+{
+    (void)userdata;
+    (void)category;
+    (void)priority;
+
+    fputs(message, roundtrip_log);
+    fputc('\n', roundtrip_log);
+    fflush(roundtrip_log);
+}
+
 // 0x59A040
 static float gamma = 1.0f;
 
@@ -102,6 +117,17 @@ int main(int argc, char** argv)
     while (*pch != '\0') {
         *pch = (char)(unsigned char)SDL_tolower(*(unsigned char*)pch);
         pch++;
+    }
+
+    // REMASTER: In roundtrip mode, send the engine's debug log to a file so
+    // the test script can see what each save module wrote.
+    roundtrip_arg = strstr(lpCmdLine, "-roundtrip:");
+    if (roundtrip_arg != NULL) {
+        roundtrip_arg += 11;
+        roundtrip_log = fopen("roundtrip.log", "w");
+        if (roundtrip_log != NULL) {
+            SDL_SetLogOutputFunction(roundtrip_log_output, NULL);
+        }
     }
 
     if (strstr(lpCmdLine, "-fps") != NULL) {
@@ -288,6 +314,32 @@ int main(int argc, char** argv)
         tig_debug_printf("Error loading UI module data\n");
         // FIXME: Missing graceful shutdown sequence.
         return EXIT_SUCCESS; // FIXME: Should be `EXIT_FAILURE`.
+    }
+
+    // REMASTER: `-roundtrip:<dst slot>:<gsi name>` loads that save, writes it
+    // back as `<dst slot>` (8 characters, e.g. `Slot9999`) and exits (exit
+    // code 0 = success). Used by the save compatibility test script. Must be
+    // the last switch on the command line because save descriptions may
+    // contain spaces.
+    if (roundtrip_arg != NULL) {
+        char dst_slot[9];
+        bool ok = false;
+
+        if (strlen(roundtrip_arg) > 9 && roundtrip_arg[8] == ':') {
+            memcpy(dst_slot, roundtrip_arg, 8);
+            dst_slot[8] = '\0';
+            ok = mainmenu_ui_roundtrip_save(roundtrip_arg + 9, dst_slot);
+        } else {
+            tig_debug_printf("roundtrip: bad argument, expected -roundtrip:<dst slot>:<gsi name>\n");
+        }
+
+        gameuilib_mod_unload();
+        gamelib_mod_unload();
+        gameuilib_exit();
+        gamelib_exit();
+        tig_exit();
+
+        return ok ? EXIT_SUCCESS : EXIT_FAILURE;
     }
 
     if (highres_config->intro) {

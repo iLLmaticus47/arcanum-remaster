@@ -2886,6 +2886,54 @@ bool sub_543220(void)
     return rc;
 }
 
+// REMASTER: Save compatibility self-test. Loads the save whose info file is
+// `save\<gsi_name>.gsi` exactly the way the Load Game menu does (see
+// `sub_5432B0`) and writes it straight back as `dst_slot`, with no game frames
+// in between. Comparing the unpacked archives shows whether the engine reads
+// and writes saves losslessly.
+bool mainmenu_ui_roundtrip_save(const char* gsi_name, const char* dst_slot)
+{
+    GameSaveInfo gsi;
+    char slot[9];
+    bool ok;
+
+    memset(&gsi, 0, sizeof(gsi));
+    if (!gamelib_saveinfo_load(gsi_name, &gsi)) {
+        tig_debug_printf("roundtrip: cannot read save info %s\n", gsi_name);
+        return false;
+    }
+
+    if (gsi.version != 25) {
+        tig_debug_printf("roundtrip: unsupported save version %d\n", gsi.version);
+        gamelib_saveinfo_exit(&gsi);
+        return false;
+    }
+
+    // The archive name is the 8-character slot prefix (e.g. `Slot0006`).
+    strncpy(slot, gsi_name, 8);
+    slot[8] = '\0';
+
+    sub_542200();
+    mainmenu_ui_reset();
+    sub_40DAB0();
+
+    ok = gamelib_load(slot);
+    if (ok) {
+        tig_debug_printf("roundtrip: time events after load:\n");
+        timeevent_debug_lists();
+
+        gamelib_current_mode_name_set(gsi.module_name);
+        ok = gamelib_save(dst_slot, "roundtrip");
+    } else {
+        tig_debug_printf("roundtrip: load of %s failed\n", slot);
+    }
+
+    gamelib_saveinfo_exit(&gsi);
+
+    tig_debug_printf("roundtrip: %s -> %s %s\n", slot, dst_slot, ok ? "OK" : "FAILED");
+    return ok;
+}
+
 // 0x5432B0
 bool sub_5432B0(const char* name)
 {
