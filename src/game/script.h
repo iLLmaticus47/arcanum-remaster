@@ -394,4 +394,8 @@ static inline bool sfo_is_any(uint8_t type)
         || type == SFO_ANY_ITEM_IN_VICINITY;
 }
 
+// REMASTER: What using an item does, from its use script (item tooltips).
+#define SCRIPT_DESCRIBE_LINE 128
+int script_describe_item_use(int64_t item_obj, char lines[][SCRIPT_DESCRIBE_LINE], int max);
+
 #endif /* ARCANUM_GAME_SCRIPT_H_ */

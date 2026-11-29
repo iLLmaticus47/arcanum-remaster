@@ -947,6 +947,91 @@ int tech_from_schematic(int schematic)
     return 0;
 }
 
+// REMASTER: Which disciplines use an item as a schematic component (for the
+// item tooltip). Built once from rules\schematic.mes, learned (2000-3999) and
+// found (4000-5999) schematics, by prototype.
+
+#define SCHEMATIC_UI_COMPONENTS_MAX 512
+
+typedef struct SchematicUiComponent {
+    int64_t proto_obj;
+    unsigned int techs;
+} SchematicUiComponent;
+
+static SchematicUiComponent schematic_ui_components[SCHEMATIC_UI_COMPONENTS_MAX];
+static int schematic_ui_num_components = -1;
+
+static void schematic_ui_components_add(int proto, int tech)
+{
+    int64_t proto_obj;
+    int index;
+
+    if (proto <= 0 || tech < 0 || tech >= TECH_COUNT) {
+        return;
+    }
+
+    proto_obj = sub_4685A0(proto);
+    if (proto_obj == OBJ_HANDLE_NULL) {
+        return;
+    }
+
+    for (index = 0; index < schematic_ui_num_components; index++) {
+        if (schematic_ui_components[index].proto_obj == proto_obj) {
+            schematic_ui_components[index].techs |= 1u << tech;
+            return;
+        }
+    }
+
+    if (schematic_ui_num_components < SCHEMATIC_UI_COMPONENTS_MAX) {
+        schematic_ui_components[schematic_ui_num_components].proto_obj = proto_obj;
+        schematic_ui_components[schematic_ui_num_components].techs = 1u << tech;
+        schematic_ui_num_components++;
+    }
+}
+
+unsigned int schematic_ui_component_techs(int64_t item_obj)
+{
+    int64_t proto_obj;
+    int index;
+
+    if (!schematic_ui_initialized || item_obj == OBJ_HANDLE_NULL) {
+        return 0;
+    }
+
+    if (schematic_ui_num_components < 0) {
+        MesFileEntry mes_file_entry;
+        int num;
+
+        schematic_ui_num_components = 0;
+        for (num = 2000; num < 6000; num += 10) {
+            SchematicInfo info;
+            int tech;
+            int slot;
+
+            mes_file_entry.num = num;
+            if (!mes_search(schematic_ui_rules_mes_file, &mes_file_entry)) {
+                continue;
+            }
+
+            schematic_ui_info_get(num, &info);
+            tech = tech_from_schematic(num);
+            for (slot = 0; slot < 3; slot++) {
+                schematic_ui_components_add(info.item1[slot], tech);
+                schematic_ui_components_add(info.item2[slot], tech);
+            }
+        }
+    }
+
+    proto_obj = obj_field_handle_get(item_obj, OBJ_F_PROTOTYPE_HANDLE);
+    for (index = 0; index < schematic_ui_num_components; index++) {
+        if (schematic_ui_components[index].proto_obj == proto_obj) {
+            return schematic_ui_components[index].techs;
+        }
+    }
+
+    return 0;
+}
+
 /**
  * Retrieves the ID of the currently displayed schematic.
  *

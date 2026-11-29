@@ -54,9 +54,19 @@ You must own Arcanum to play. This repository contains no game data.
   game's own fonts. Clicking and highlighting the options follow the larger box.
 - Developer switch `-autoshot:<seconds>` saves the final picture to `autoshot.bmp`.
 - Item tooltip: resting the cursor on an item in the inventory, loot or barter screen shows
-  its numbers (also for items with a description), a comparison with the item equipped in
-  the same slot (better in green, worse in red) and its value. Magic bonuses of unidentified
-  items stay hidden.
+  everything it does, computed live from the item (so unique, random and enchanted items are
+  always right):
+  - weapons: damage by kind (normal, fire, electrical, poison, fatigue), to-hit, speed,
+    range, ammunition, strength needed (red when too weak), critical hit/miss bonuses;
+  - armor: armor class, resistances, prowling, unarmed damage of gauntlets;
+  - potions and other usable items: what using them does, read from their own use script
+    (healing, fatigue, poison, effects such as "Strength +2", permanent stat changes,
+    spells); magickal items also list what they do while worn, once identified;
+  - scrolls: the spell; ammunition: kind and quantity; tools: skill bonus and uses left;
+  - schematic components: "Crafting: <disciplines>" from the game's schematics;
+  - condition, weight and magickal or technological complexity;
+  - a comparison with the item equipped in the same slot (better in green, worse in red) and
+    the value. Magick bonuses of unidentified items stay hidden ("Unidentified").
 - Item rarity: weapons and armor (body armor, robes, shields, helmets, gloves, boots,
   rings, amulets) are ranked common, rare, epic, legendary or divine in `rarity.ini`
   (copied from `remaster/data/rarity.ini`, keyed by description number). Names show in the

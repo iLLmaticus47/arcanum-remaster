@@ -1,5 +1,7 @@
 #include "game/script.h"
 
+#include <stdio.h>
+
 #include "game/ai.h"
 #include "game/anim.h"
 #include "game/animfx.h"
@@ -3575,4 +3577,183 @@ void script_fx_stop(int64_t obj, int fx_id)
 void script_play_explosion_fx(int64_t obj)
 {
     script_fx_play(obj, 55);
+}
+
+// REMASTER: What using an item does, read from its "use" script (for item
+// tooltips): healing, fatigue, poison, effects, permanent stat changes and
+// spells, wherever the script states them as plain numbers.
+static int script_describe_add(char lines[][SCRIPT_DESCRIBE_LINE], int cnt, int max, const char* text)
+{
+    int index;
+
+    if (text[0] == '\0' || cnt >= max) {
+        return cnt;
+    }
+
+    for (index = 0; index < cnt; index++) {
+        if (strcmp(lines[index], text) == 0) {
+            return cnt;
+        }
+    }
+
+    SDL_strlcpy(lines[cnt], text, SCRIPT_DESCRIBE_LINE);
+    return cnt + 1;
+}
+
+// A plain number, or one of the item script's own counters (shared scripts
+// such as the generic potion take their numbers from the counters).
+static bool script_describe_value(int type, int value, unsigned int counters, int* out)
+{
+    if (type == SVT_NUMBER) {
+        *out = value;
+        return true;
+    }
+
+    if (type == SVT_COUNTER && value >= 0 && value < 4) {
+        *out = (int)((counters >> (8 * value)) & 0xFF);
+        return true;
+    }
+
+    return false;
+}
+
+static int script_describe_action(ScriptAction* action, unsigned int counters, char lines[][SCRIPT_DESCRIBE_LINE], int cnt, int max)
+{
+    char text[SCRIPT_DESCRIBE_LINE];
+    char effect[SCRIPT_DESCRIBE_LINE];
+    int spell_operand = -1;
+    int value;
+    int value2;
+
+    text[0] = '\0';
+
+    switch (action->type) {
+    case SAT_HEAL_HP:
+        if (script_describe_value(action->op_type[1], action->op_value[1], counters, &value) && value > 0) {
+            snprintf(text, sizeof(text), "Heals %d hit points", value);
+        }
+        break;
+    case SAT_HEAL_FATIGUE:
+        if (script_describe_value(action->op_type[1], action->op_value[1], counters, &value) && value > 0) {
+            snprintf(text, sizeof(text), "Restores %d fatigue", value);
+        }
+        break;
+    case SAT_HEAL_POISON:
+        if (script_describe_value(action->op_type[1], action->op_value[1], counters, &value) && value > 0) {
+            snprintf(text, sizeof(text), "Cures %d poison", value);
+        }
+        break;
+    case SAT_ADD_EFFECT:
+        if (script_describe_value(action->op_type[1], action->op_value[1], counters, &value)) {
+            effect_describe(value, effect, sizeof(effect));
+            if (effect[0] != '\0') {
+                snprintf(text, sizeof(text), "Effect: %s", effect);
+            }
+        }
+        break;
+    case SAT_ADJUST_STAT:
+        if (script_describe_value(action->op_type[0], action->op_value[0], counters, &value)
+            && script_describe_value(action->op_type[2], action->op_value[2], counters, &value2)
+            && value >= 0
+            && value < STAT_COUNT
+            && value2 != 0) {
+            snprintf(text, sizeof(text), "Permanently: %s %+d", stat_name(value), value2);
+        }
+        break;
+    case SAT_CAST_SPELL:
+    case SAT_CAST_FREE_SPELL:
+    case SAT_ACTION_CAST_UNRESISTABLE_SPELL:
+    case SAT_ACTION_CAST_FREE_UNRESISTABLE_SPELL:
+        spell_operand = 1;
+        break;
+    case SAT_CAST_SPELL_ON:
+    case SAT_CAST_UNRESISTABLE_SPELL:
+        spell_operand = 0;
+        break;
+    default:
+        break;
+    }
+
+    if (spell_operand != -1
+        && script_describe_value(action->op_type[spell_operand], action->op_value[spell_operand], counters, &value)) {
+        char* name = magictech_spell_name(value);
+        if (name != NULL && name[0] != '\0') {
+            snprintf(text, sizeof(text), "Casts %s", name);
+        }
+    }
+
+    return script_describe_add(lines, cnt, max, text);
+}
+
+// The generic magick potion script (30282) heals by its counter 0, adjusted
+// to the drinker's magickal aptitude; counter 2 says what it heals.
+#define SCRIPT_GENERIC_MAGIC_POTION 30282
+
+static int script_describe_generic_potion(unsigned int counters, char lines[][SCRIPT_DESCRIBE_LINE], int max)
+{
+    char text[SCRIPT_DESCRIBE_LINE];
+    int amount = (int)(counters & 0xFF);
+    int kind = (int)((counters >> 16) & 0xFF);
+
+    switch (kind) {
+    case 0:
+        snprintf(text, sizeof(text), "Heals %d hit points", amount);
+        break;
+    case 1:
+        snprintf(text, sizeof(text), "Restores %d fatigue", amount);
+        break;
+    case 2:
+        snprintf(text, sizeof(text), "Cures %d poison", amount);
+        break;
+    case 3:
+        snprintf(text, sizeof(text), "Heals %d hit points, fatigue and poison", amount);
+        break;
+    default:
+        return 0;
+    }
+
+    return script_describe_add(lines, 0, max, text);
+}
+
+int script_describe_item_use(int64_t item_obj, char lines[][SCRIPT_DESCRIBE_LINE], int max)
+{
+    Script scr;
+    ScriptFile* script_file;
+    int cnt = 0;
+    int index;
+
+    if (item_obj == OBJ_HANDLE_NULL || script_editor) {
+        return 0;
+    }
+
+    // What it does when used, then what it does while worn.
+    obj_arrayfield_script_get(item_obj, OBJ_F_SCRIPTS_IDX, SAP_USE, &scr);
+    if (scr.num == SCRIPT_GENERIC_MAGIC_POTION) {
+        return script_describe_generic_potion(scr.hdr.counters, lines, max);
+    }
+
+    if (scr.num <= 0) {
+        obj_arrayfield_script_get(item_obj, OBJ_F_SCRIPTS_IDX, SAP_WIELD_ON, &scr);
+        if (scr.num <= 0) {
+            obj_arrayfield_script_get(item_obj, OBJ_F_SCRIPTS_IDX, SAP_INSERT_ITEM, &scr);
+        }
+    }
+
+    if (scr.num <= 0) {
+        return 0;
+    }
+
+    script_file = script_lock(scr.num);
+    if (script_file == NULL) {
+        return 0;
+    }
+
+    for (index = 0; index < script_file->num_entries; index++) {
+        cnt = script_describe_action(&(script_file->entries[index].action), scr.hdr.counters, lines, cnt, max);
+        cnt = script_describe_action(&(script_file->entries[index].els), scr.hdr.counters, lines, cnt, max);
+    }
+
+    script_unlock(scr.num);
+
+    return cnt;
 }

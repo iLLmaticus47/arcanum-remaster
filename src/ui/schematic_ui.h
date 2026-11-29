@@ -16,4 +16,8 @@ char* schematic_ui_product_name(int schematic);
 char* schematic_ui_learned_schematic_product_name(int tech, int degree);
 void schematic_ui_learned_schematic_component_names(int tech, int degree, char* item1, char* item2);
 
+// REMASTER: Bit mask (1 << Tech) of the disciplines whose schematics use
+// `item_obj` as a component.
+unsigned int schematic_ui_component_techs(int64_t item_obj);
+
 #endif /* ARCANUM_UI_SCHEMATIC_UI_H_ */

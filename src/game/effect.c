@@ -1,5 +1,7 @@
 #include "game/effect.h"
 
+#include <stdio.h>
+
 #include "game/anim.h"
 #include "game/critter.h"
 #include "game/mes.h"
@@ -1024,5 +1026,114 @@ void effect_debug_obj(int64_t obj)
         tig_debug_printf("\t\tEffect %d: ID: %d\n",
             index,
             obj_arrayfield_uint32_get(obj, OBJ_F_CRITTER_EFFECTS_IDX, index));
+    }
+}
+
+// REMASTER: Describes what an effect changes, e.g. "Strength +2, Fire
+// resistance +10%" (for item tooltips). Empty when the effect changes nothing
+// known.
+static void effect_describe_change(char* buffer, size_t maxlen, const char* name, int op, int param)
+{
+    char part[96];
+
+    switch (op) {
+    case EFFECT_OPERATOR_ADD:
+        snprintf(part, sizeof(part), "%s %+d", name, param);
+        break;
+    case EFFECT_OPERATOR_PERCENT:
+        snprintf(part, sizeof(part), "%s %+d%%", name, param);
+        break;
+    case EFFECT_OPERATOR_MULTIPLY:
+        snprintf(part, sizeof(part), "%s x%d", name, param);
+        break;
+    case EFFECT_OPERATOR_DIVIDE:
+        snprintf(part, sizeof(part), "%s /%d", name, param);
+        break;
+    case EFFECT_OPERATOR_MIN:
+        snprintf(part, sizeof(part), "%s at least %d", name, param);
+        break;
+    case EFFECT_OPERATOR_MAX:
+        snprintf(part, sizeof(part), "%s at most %d", name, param);
+        break;
+    default:
+        return;
+    }
+
+    if (buffer[0] != '\0') {
+        SDL_strlcat(buffer, ", ", maxlen);
+    }
+    SDL_strlcat(buffer, part, maxlen);
+}
+
+void effect_describe(int effect, char* buffer, size_t maxlen)
+{
+    static const char* resistance_names[RESISTANCE_TYPE_COUNT] = {
+        "Damage resistance",
+        "Fire resistance",
+        "Electrical resistance",
+        "Poison resistance",
+        "Magick resistance",
+    };
+    static const char* special_names[EFFECT_SPECIAL_COUNT] = {
+        "Max hit points",
+        "Max fatigue",
+        "Reaction",
+        "Critical hit chance",
+        "Critical hit effect",
+        "Critical failure chance",
+        "Critical failure effect",
+        "Bad reaction",
+        "Good reaction",
+        "Experience gain",
+    };
+    char name[96];
+    int index;
+
+    buffer[0] = '\0';
+    if (!effect_initialized || effect < 0 || effect >= EFFECT_LIST_CAPACITY) {
+        return;
+    }
+
+    for (index = 0; index < effect_stat_effects[effect].count; index++) {
+        int stat = effect_stat_effects[effect].ids[index];
+        if (stat >= 0 && stat < STAT_COUNT) {
+            SDL_strlcpy(name, stat_name(stat), sizeof(name));
+            effect_describe_change(buffer, maxlen, name, effect_stat_effects[effect].operators[index], effect_stat_effects[effect].params[index]);
+        }
+    }
+
+    for (index = 0; index < effect_resistance_effects[effect].count; index++) {
+        int resistance = effect_resistance_effects[effect].ids[index];
+        if (resistance >= 0 && resistance < RESISTANCE_TYPE_COUNT) {
+            effect_describe_change(buffer, maxlen, resistance_names[resistance], effect_resistance_effects[effect].operators[index], effect_resistance_effects[effect].params[index]);
+        }
+    }
+
+    for (index = 0; index < effect_basic_skill_effects[effect].count; index++) {
+        int skill = effect_basic_skill_effects[effect].ids[index];
+        if (skill >= 0 && skill < BASIC_SKILL_COUNT) {
+            effect_describe_change(buffer, maxlen, basic_skill_name(skill), effect_basic_skill_effects[effect].operators[index], effect_basic_skill_effects[effect].params[index]);
+        }
+    }
+
+    for (index = 0; index < effect_tech_skill_effects[effect].count; index++) {
+        int skill = effect_tech_skill_effects[effect].ids[index];
+        if (skill >= 0 && skill < TECH_SKILL_COUNT) {
+            effect_describe_change(buffer, maxlen, tech_skill_name(skill), effect_tech_skill_effects[effect].operators[index], effect_tech_skill_effects[effect].params[index]);
+        }
+    }
+
+    for (index = 0; index < effect_tech_effects[effect].count; index++) {
+        int tech = effect_tech_effects[effect].ids[index];
+        if (tech >= 0 && tech < TECH_COUNT) {
+            effect_describe_change(buffer, maxlen, tech_discipline_name_get(tech), effect_tech_effects[effect].operators[index], effect_tech_effects[effect].params[index]);
+        }
+    }
+
+    for (index = 0; index < effect_special_effects[effect].count; index++) {
+        int special = effect_special_effects[effect].ids[index];
+        if (special >= 0 && special < EFFECT_SPECIAL_COUNT) {
+            effect_describe_change(buffer, maxlen, special_names[special], effect_special_effects[effect].operators[index], effect_special_effects[effect].params[index]);
+        }
     }
 }

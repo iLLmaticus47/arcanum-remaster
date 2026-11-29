@@ -54,4 +54,7 @@ int effect_adjust_crit_fail_effect(int64_t obj, int value);
 int effect_adjust_xp_gain(int64_t obj, int value);
 void effect_debug_obj(int64_t obj);
 
+// REMASTER: What an effect changes, as text (e.g. "Strength +2").
+void effect_describe(int effect, char* buffer, size_t maxlen);
+
 #endif /* ARCANUM_GAME_EFFECT_H_ */
