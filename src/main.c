@@ -21,6 +21,7 @@
 #include "game/gsound.h"
 #include "game/highres_config.h"
 #include "game/hrp.h"
+#include "game/rarity.h"
 #include "game/remaster_config.h"
 #include "game/item.h"
 #include "game/level.h"
@@ -110,9 +111,10 @@ int main(int argc, char** argv)
     highres_config_load();
     highres_config = highres_config_get();
 
-    // REMASTER: Remaster settings (remaster.ini).
+    // REMASTER: Remaster settings (remaster.ini) and item rarity (rarity.ini).
     remaster_config_load();
     remaster_config = remaster_config_get();
+    rarity_load();
 
     init_info.texture_width = 1024;
     init_info.texture_height = 1024;

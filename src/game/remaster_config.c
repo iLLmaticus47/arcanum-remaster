@@ -20,7 +20,7 @@ void remaster_config_load(void)
     FILE* stream;
     char line[512];
 
-    remaster_config.ui_scale = 1.3f;
+    remaster_config.ui_scale = 1.5f;
 
     stream = fopen(REMASTER_CONFIG_PATH, "rt");
     if (stream == NULL) {
@@ -107,10 +107,10 @@ void remaster_config_write_default(void)
           ";\n"
           "; UiScale: how many times the interface (bars, inventory, dialogue,\n"
           "; menus, text) is magnified on screen, independently of the world.\n"
-          ";   1.3  = 130% (default)\n"
+          ";   1.5  = 150% (default)\n"
           ";   auto = original 800x600 layout fills the screen height\n"
           ";   off  = interface at the same scale as the world\n"
-          "UiScale = 1.3\n",
+          "UiScale = 1.5\n",
         stream);
 
     fclose(stream);

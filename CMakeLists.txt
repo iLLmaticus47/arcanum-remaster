@@ -82,6 +82,8 @@ set(SRCS
     "src/game/highres_config.h"
     "src/game/remaster_config.c"
     "src/game/remaster_config.h"
+    "src/game/rarity.c"
+    "src/game/rarity.h"
     "src/game/hrp.c"
     "src/game/hrp.h"
     "src/game/invensource.c"

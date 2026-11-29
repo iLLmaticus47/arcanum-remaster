@@ -6,6 +6,7 @@
 #include "game/anim.h"
 #include "game/bless.h"
 #include "game/broadcast.h"
+#include "game/rarity.h"
 #include "game/combat.h"
 #include "game/critter.h"
 #include "game/curse.h"
@@ -837,6 +838,11 @@ static tig_font_handle_t intgame_flare12_red_font;
 // REMASTER: Item tooltip (see `intgame_item_tooltip_show`).
 static tig_font_handle_t intgame_flare12_green_font;
 static tig_font_handle_t intgame_flare12_gray_font;
+
+// REMASTER: Item rarity colors (see game/rarity.h), for the item name in the
+// message box (morph15) and the tier line of the tooltip (flare12).
+static tig_font_handle_t intgame_rarity_morph15_fonts[ITEM_RARITY_COUNT];
+static tig_font_handle_t intgame_rarity_flare12_fonts[ITEM_RARITY_COUNT];
 static tig_window_handle_t intgame_item_tooltip_window = TIG_WINDOW_HANDLE_INVALID;
 static int64_t intgame_item_tooltip_obj = OBJ_HANDLE_NULL;
 
@@ -1028,6 +1034,33 @@ bool intgame_init(GameInitInfo* init_info)
     font.color = tig_color_make(170, 165, 150);
     tig_font_create(&font, &intgame_flare12_gray_font);
 
+    // REMASTER: Rarity colors: common white, rare green, epic purple,
+    // legendary gold, divine celestial blue.
+    {
+        static const int rarity_colors[ITEM_RARITY_COUNT][3] = {
+            { 255, 255, 255 },
+            { 255, 255, 255 },
+            { 80, 220, 80 },
+            { 190, 110, 255 },
+            { 255, 190, 40 },
+            { 120, 225, 255 },
+        };
+        int rarity;
+
+        for (rarity = 0; rarity < ITEM_RARITY_COUNT; rarity++) {
+            font.flags = 0;
+            tig_art_interface_id_create(27, 0, 0, 0, &(font.art_id));
+            font.str = NULL;
+            font.color = tig_color_make(rarity_colors[rarity][0], rarity_colors[rarity][1], rarity_colors[rarity][2]);
+            tig_font_create(&font, &(intgame_rarity_morph15_fonts[rarity]));
+
+            font.flags = 0;
+            tig_art_interface_id_create(229, 0, 0, 0, &(font.art_id));
+            font.str = NULL;
+            tig_font_create(&font, &(intgame_rarity_flare12_fonts[rarity]));
+        }
+    }
+
     font.flags = 0;
     tig_art_interface_id_create(229, 0, 0, 0, &(font.art_id));
     font.str = NULL;
@@ -1139,6 +1172,14 @@ void intgame_exit(void)
     intgame_item_tooltip_hide();
     tig_font_destroy(intgame_flare12_green_font);
     tig_font_destroy(intgame_flare12_gray_font);
+    {
+        int rarity;
+
+        for (rarity = 0; rarity < ITEM_RARITY_COUNT; rarity++) {
+            tig_font_destroy(intgame_rarity_morph15_fonts[rarity]);
+            tig_font_destroy(intgame_rarity_flare12_fonts[rarity]);
+        }
+    }
     tig_font_destroy(intgame_flare12_blue_font);
     tig_font_destroy(intgame_flare14_white_font);
     intgame_big_window_destroy();
@@ -7070,7 +7111,15 @@ void intgame_examine_item(int64_t pc_obj, int64_t item_obj, char* str)
     is_identified = item_is_identified(item_obj);
     complexity = obj_field_int32_get(item_obj, OBJ_F_ITEM_MAGIC_TECH_COMPLEXITY);
 
-    if ((obj_field_int32_get(item_obj, OBJ_F_ITEM_FLAGS) & OIF_HEXED) != 0
+    // REMASTER: Items ranked above common show their name in the rarity color
+    // (see rarity.ini); otherwise the original colors apply.
+    if (rarity_get(item_obj) >= ITEM_RARITY_RARE) {
+        intgame_message_window_write_text(intgame_rotwin_text_frame[intgame_iso_window_type].window_handle,
+            str,
+            &stru_5C70C8,
+            intgame_rarity_morph15_fonts[rarity_get(item_obj)],
+            MSG_TEXT_HALIGN_LEFT);
+    } else if ((obj_field_int32_get(item_obj, OBJ_F_ITEM_FLAGS) & OIF_HEXED) != 0
         && is_identified) {
         intgame_message_window_write_text(intgame_rotwin_text_frame[intgame_iso_window_type].window_handle,
             str,
@@ -7507,6 +7556,17 @@ void intgame_item_tooltip_show(int64_t pc_obj, int64_t item_obj, int x, int y)
         || obj_type == OBJ_TYPE_KEY
         || obj_type == OBJ_TYPE_KEY_RING) {
         return;
+    }
+
+    // REMASTER: Rarity tier first, in its color.
+    {
+        ItemRarity rarity = rarity_get(item_obj);
+
+        if (rarity != ITEM_RARITY_NONE) {
+            SDL_strlcpy(lines[cnt].text, rarity_name(rarity), sizeof(lines[cnt].text));
+            lines[cnt].font = intgame_rarity_flare12_fonts[rarity];
+            cnt++;
+        }
     }
 
     if (obj_type == OBJ_TYPE_WEAPON || obj_type == OBJ_TYPE_ARMOR) {

@@ -35,6 +35,11 @@ You must own Arcanum to play. This repository contains no game data.
   its numbers (also for items with a description), a comparison with the item equipped in
   the same slot (better in green, worse in red) and its value. Magic bonuses of unidentified
   items stay hidden.
+- Item rarity: weapons (and gauntlets) are ranked common, rare, epic, legendary or divine
+  in `rarity.ini` (copied from `remaster/data/rarity.ini`, keyed by description number).
+  Names show in the tier color (rare green, epic purple, legendary gold, divine celestial
+  blue; common keeps the original colors) and the tooltip starts with the tier. Magick
+  items reveal their tier once identified. Nothing is saved.
 - Tab toggles permanent highlighting of interactive objects (Left Alt still highlights while
   held).
 - Mouse wheel turns logbook pages and scrolls the message history on the bottom bar.
