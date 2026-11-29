@@ -1,0 +1,23 @@
+#ifndef GAME_REMASTER_CONFIG_H_
+#define GAME_REMASTER_CONFIG_H_
+
+#include <stdbool.h>
+
+// REMASTER: Settings of the remaster, kept in `remaster.ini` next to the
+// executable so they never interfere with the original game's files.
+
+#define REMASTER_UI_SCALE_AUTO (-1.0f)
+#define REMASTER_UI_SCALE_OFF 0.0f
+
+typedef struct RemasterConfig {
+    // How many times the interface is magnified on screen (e.g. 1.3).
+    // `REMASTER_UI_SCALE_AUTO` fills the screen height with the original
+    // 800x600 layout, `REMASTER_UI_SCALE_OFF` draws the interface at the same
+    // scale as the world.
+    float ui_scale;
+} RemasterConfig;
+
+void remaster_config_load(void);
+const RemasterConfig* remaster_config_get(void);
+
+#endif /* GAME_REMASTER_CONFIG_H_ */

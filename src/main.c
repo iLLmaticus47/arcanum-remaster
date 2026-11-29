@@ -21,6 +21,7 @@
 #include "game/gsound.h"
 #include "game/highres_config.h"
 #include "game/hrp.h"
+#include "game/remaster_config.h"
 #include "game/item.h"
 #include "game/level.h"
 #include "game/light_scheme.h"
@@ -84,6 +85,7 @@ int main(int argc, char** argv)
     TigVideoScreenshotSettings screenshotter;
     GameInitInfo game_init_info;
     const HighResConfig* highres_config;
+    const RemasterConfig* remaster_config;
     char* pch;
     int value;
     tig_art_id_t cursor_art_id;
@@ -104,6 +106,10 @@ int main(int argc, char** argv)
 
     highres_config_load();
     highres_config = highres_config_get();
+
+    // REMASTER: Remaster settings (remaster.ini).
+    remaster_config_load();
+    remaster_config = remaster_config_get();
 
     init_info.texture_width = 1024;
     init_info.texture_height = 1024;
@@ -230,40 +236,39 @@ int main(int argc, char** argv)
     }
 
     // REMASTER: Interface scaling. The configured resolution is the world
-    // view; the interface gets its own, smaller space so it is magnified more
-    // than the world (bigger, readable text without shrinking the world).
-    // By default the original 800x600 interface fills the screen height.
-    //   -uiscale:<percent>  interface magnification relative to the world
-    //   -nouiscale          draw everything at one scale (as before)
-    init_info.world_width = 0;
-    init_info.world_height = 0;
-    if (strstr(lpCmdLine, "-nouiscale") == NULL && init_info.height > 600) {
-        int world_width = init_info.width;
-        int world_height = init_info.height;
-        int ui_height = 600;
+    // view; the interface is drawn on its own layer and magnified on screen
+    // by `UiScale` from remaster.ini (tig computes the interface space from
+    // the real output size).
+    //   -uiscale:<number|auto|off>  overrides remaster.ini
+    //   -nouiscale                  same as -uiscale:off
+    {
+        float ui_scale = remaster_config->ui_scale;
 
         pch = strstr(lpCmdLine, "-uiscale:");
         if (pch != NULL) {
-            value = atoi(pch + 9);
-            if (value >= 100) {
-                ui_height = world_height * 100 / value;
+            if (strncmp(pch + 9, "auto", 4) == 0) {
+                ui_scale = REMASTER_UI_SCALE_AUTO;
+            } else if (strncmp(pch + 9, "off", 3) == 0) {
+                ui_scale = REMASTER_UI_SCALE_OFF;
+            } else {
+                float number = strtof(pch + 9, NULL);
+                if (number >= 0.5f && number <= 4.0f) {
+                    ui_scale = number;
+                }
             }
         }
 
-        if (ui_height < 600) {
-            ui_height = 600;
+        if (strstr(lpCmdLine, "-nouiscale") != NULL) {
+            ui_scale = REMASTER_UI_SCALE_OFF;
         }
 
-        if (ui_height < world_height) {
-            init_info.world_width = world_width;
-            init_info.world_height = world_height;
-            init_info.height = ui_height;
-            init_info.width = (world_width * ui_height + world_height / 2) / world_height;
-            if (init_info.width < 800) {
-                // Narrower than 4:3; keep the interface at least 800 wide.
-                init_info.width = 800;
-                init_info.height = (world_height * 800 + world_width / 2) / world_width;
-            }
+        init_info.ui_scale = ui_scale;
+        if (ui_scale != REMASTER_UI_SCALE_OFF) {
+            init_info.world_width = init_info.width;
+            init_info.world_height = init_info.height;
+        } else {
+            init_info.world_width = 0;
+            init_info.world_height = 0;
         }
     }
 

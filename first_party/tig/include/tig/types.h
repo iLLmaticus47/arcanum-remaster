@@ -132,6 +132,13 @@ typedef struct TigInitInfo {
     // separately, so the interface can be magnified more than the world.
     int world_width;
     int world_height;
+
+    // REMASTER: When positive (and `world_width` is set), the interface space
+    // is computed from the actual output size so the interface appears
+    // magnified exactly `ui_scale` times on screen; `width`/`height` are
+    // overwritten with the result. Negative: the interface space is 600 high
+    // (the 800x600 layout fills the screen height).
+    float ui_scale;
 } TigInitInfo;
 
 #ifdef __cplusplus

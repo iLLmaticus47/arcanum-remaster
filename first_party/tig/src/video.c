@@ -1324,6 +1324,56 @@ bool tig_video_window_create(TigInitInfo* init_info)
         return false;
     }
 
+    // REMASTER: Derive the interface space from the real output size, so the
+    // interface is magnified exactly `ui_scale` times on screen. It keeps the
+    // world's aspect ratio (both layers are letterboxed the same way) and never
+    // drops below the 800x600 the interface art needs.
+    if (layered && init_info->ui_scale != 0.0f) {
+        int output_width;
+        int output_height;
+        int ui_width;
+        int ui_height;
+
+        if (!SDL_GetRenderOutputSize(renderer, &output_width, &output_height)
+            || output_height <= 0) {
+            output_width = window_width;
+            output_height = window_height;
+        }
+
+        // The letterboxed picture height when the output is wider/narrower
+        // than the world's aspect ratio.
+        if ((int64_t)output_width * init_info->world_height < (int64_t)output_height * init_info->world_width) {
+            output_height = (int)((int64_t)output_width * init_info->world_height / init_info->world_width);
+        }
+
+        if (init_info->ui_scale > 0.0f) {
+            ui_height = (int)((float)output_height / init_info->ui_scale + 0.5f);
+        } else {
+            ui_height = 600;
+        }
+
+        if (ui_height < 600) {
+            ui_height = 600;
+        }
+
+        ui_width = (int)(((int64_t)ui_height * init_info->world_width + init_info->world_height / 2) / init_info->world_height);
+        if (ui_width < 800) {
+            ui_width = 800;
+            ui_height = (int)((800 * (int64_t)init_info->world_height + init_info->world_width / 2) / init_info->world_width);
+        }
+
+        tig_debug_printf("TIG Video: output %dx%d, world %dx%d, interface %dx%d\n",
+            output_width,
+            output_height,
+            init_info->world_width,
+            init_info->world_height,
+            ui_width,
+            ui_height);
+
+        init_info->width = ui_width;
+        init_info->height = ui_height;
+    }
+
     if (!SDL_SetRenderLogicalPresentation(renderer, init_info->width, init_info->height, SDL_LOGICAL_PRESENTATION_LETTERBOX)) {
         SDL_DestroyRenderer(renderer);
         SDL_DestroyWindow(window);

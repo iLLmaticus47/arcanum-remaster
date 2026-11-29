@@ -1,0 +1,117 @@
+#include "game/remaster_config.h"
+
+#include <ctype.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+
+#include <SDL3/SDL_stdinc.h>
+
+#define REMASTER_CONFIG_PATH "remaster.ini"
+
+static void remaster_config_parse_line(char* line);
+static char* remaster_config_trim(char* str);
+static void remaster_config_write_default(void);
+
+static RemasterConfig remaster_config;
+
+void remaster_config_load(void)
+{
+    FILE* stream;
+    char line[512];
+
+    remaster_config.ui_scale = 1.3f;
+
+    stream = fopen(REMASTER_CONFIG_PATH, "rt");
+    if (stream == NULL) {
+        remaster_config_write_default();
+        return;
+    }
+
+    while (fgets(line, sizeof(line), stream) != NULL) {
+        remaster_config_parse_line(line);
+    }
+
+    fclose(stream);
+}
+
+const RemasterConfig* remaster_config_get(void)
+{
+    return &remaster_config;
+}
+
+void remaster_config_parse_line(char* line)
+{
+    char* comment;
+    char* sep;
+    char* key;
+    char* value;
+    char* end;
+    float number;
+
+    comment = strpbrk(line, ";#");
+    if (comment != NULL) {
+        *comment = '\0';
+    }
+
+    sep = strchr(line, '=');
+    if (sep == NULL) {
+        return;
+    }
+
+    *sep = '\0';
+    key = remaster_config_trim(line);
+    value = remaster_config_trim(sep + 1);
+
+    if (SDL_strcasecmp(key, "UiScale") == 0) {
+        if (SDL_strcasecmp(value, "auto") == 0) {
+            remaster_config.ui_scale = REMASTER_UI_SCALE_AUTO;
+        } else if (SDL_strcasecmp(value, "off") == 0) {
+            remaster_config.ui_scale = REMASTER_UI_SCALE_OFF;
+        } else {
+            number = strtof(value, &end);
+            if (end != value && number >= 0.5f && number <= 4.0f) {
+                remaster_config.ui_scale = number;
+            }
+        }
+    }
+}
+
+char* remaster_config_trim(char* str)
+{
+    char* end;
+
+    while (isspace((unsigned char)*str)) {
+        str++;
+    }
+
+    end = str + strlen(str);
+    while (end > str && isspace((unsigned char)end[-1])) {
+        end--;
+    }
+    *end = '\0';
+
+    return str;
+}
+
+void remaster_config_write_default(void)
+{
+    FILE* stream;
+
+    stream = fopen(REMASTER_CONFIG_PATH, "wt");
+    if (stream == NULL) {
+        return;
+    }
+
+    fputs("; Arcanum Remaster settings\n"
+          ";\n"
+          "; UiScale: how many times the interface (bars, inventory, dialogue,\n"
+          "; menus, text) is magnified on screen, independently of the world.\n"
+          ";   1.3  = 130% (default)\n"
+          ";   auto = original 800x600 layout fills the screen height\n"
+          ";   off  = interface at the same scale as the world\n"
+          "UiScale = 1.3\n",
+        stream);
+
+    fclose(stream);
+}
