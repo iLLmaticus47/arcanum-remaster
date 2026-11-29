@@ -285,6 +285,14 @@ int main(int argc, char** argv)
         } else if (strstr(lpCmdLine, "-filter:smooth") != NULL) {
             init_info.upscale_filter = 1;
         }
+
+        // REMASTER: HD interface buffers (remaster.ini `UiHD`, `-uihd:on|off`).
+        init_info.ui_hd = remaster_config->ui_hd;
+        if (strstr(lpCmdLine, "-uihd:on") != NULL) {
+            init_info.ui_hd = true;
+        } else if (strstr(lpCmdLine, "-uihd:off") != NULL) {
+            init_info.ui_hd = false;
+        }
         if (ui_scale != REMASTER_UI_SCALE_OFF) {
             init_info.world_width = init_info.width;
             init_info.world_height = init_info.height;

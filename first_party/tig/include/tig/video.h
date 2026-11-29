@@ -122,6 +122,10 @@ void tig_video_world_visible_set(bool visible);
 void tig_video_world_suppress(bool suppress);
 void tig_video_capture_request(const char* path);
 
+// REMASTER: HD interface layer.
+int tig_video_ui_hd_scale_get(void);
+int tig_video_buffer_copy_scaled(TigVideoBuffer* src, const TigRect* src_rect, TigVideoBuffer* dst, const TigRect* dst_rect);
+
 int tig_video_screenshot_set_settings(TigVideoScreenshotSettings* settings);
 int tig_video_screenshot_make(void);
 int tig_video_get_palette(unsigned int* colors);

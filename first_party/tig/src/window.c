@@ -61,6 +61,14 @@ typedef struct TigWindow {
     /* 0038 */ int num_buttons;
     /* 003C */ tig_button_handle_t buttons[TIG_WINDOW_BUTTON_MAX];
     /* 035C */ TigWindowMessageFilterFunc message_filter;
+
+    // REMASTER: HD interface buffer (see `TigInitInfo::ui_hd`). Everything
+    // drawn into `video_buffer` is mirrored here at `tig_window_hd_scale`
+    // times the size; the screen is composed from these. `hd_legacy` windows
+    // were handed their raw buffer (`tig_window_vbid_get`), so their HD buffer
+    // is rebuilt from `video_buffer` whenever they are composed.
+    TigVideoBuffer* hd_buffer;
+    bool hd_legacy;
 } TigWindow;
 
 static int tig_window_free_index(void);
@@ -124,6 +132,82 @@ static bool tig_window_is_world(TigWindow* win)
     return (win->flags & TIG_WINDOW_WORLD) != 0 && tig_window_world_width > 0;
 }
 
+// REMASTER: HD interface buffers ---------------------------------------------
+
+static int tig_window_hd_scale;
+
+// Mirrors `rect` (window coordinates) of the window's buffer into its HD
+// buffer, enlarged. This keeps the HD buffer exact for every drawing path; HD
+// art is drawn on top of it afterwards where available.
+static void tig_window_hd_sync(TigWindow* win, const TigRect* rect)
+{
+    TigRect src_rect;
+    TigRect dst_rect;
+
+    if (win->hd_buffer == NULL) {
+        return;
+    }
+
+    if (rect == NULL) {
+        src_rect = win->bounds;
+    } else if (tig_rect_intersection(rect, &(win->bounds), &src_rect) != TIG_OK) {
+        return;
+    }
+
+    dst_rect.x = src_rect.x * tig_window_hd_scale;
+    dst_rect.y = src_rect.y * tig_window_hd_scale;
+    dst_rect.width = src_rect.width * tig_window_hd_scale;
+    dst_rect.height = src_rect.height * tig_window_hd_scale;
+
+    tig_video_buffer_copy_scaled(win->video_buffer, &src_rect, win->hd_buffer, &dst_rect);
+}
+
+// Puts `src_rect` (window coordinates) of the window on the screen at
+// `dst_rect` (interface space), from the HD buffer when there is one.
+static void tig_window_hd_present(TigWindow* win, TigVideoBuffer* src_video_buffer, TigRect* src_rect, TigRect* dst_rect)
+{
+    TigRect hd_src_rect;
+
+    if (win->hd_buffer == NULL || src_video_buffer != win->video_buffer) {
+        tig_video_blit(src_video_buffer, src_rect, dst_rect);
+        return;
+    }
+
+    if (win->hd_legacy) {
+        tig_window_hd_sync(win, src_rect);
+    }
+
+    hd_src_rect.x = src_rect->x * tig_window_hd_scale;
+    hd_src_rect.y = src_rect->y * tig_window_hd_scale;
+    hd_src_rect.width = src_rect->width * tig_window_hd_scale;
+    hd_src_rect.height = src_rect->height * tig_window_hd_scale;
+
+    tig_video_blit(win->hd_buffer, &hd_src_rect, dst_rect);
+}
+
+static void tig_window_hd_create(TigWindow* win, TigVideoBufferCreateInfo* vb_create_info)
+{
+    TigVideoBufferCreateInfo hd_create_info;
+
+    win->hd_buffer = NULL;
+    win->hd_legacy = false;
+
+    if (tig_window_hd_scale <= 1 || tig_window_is_world(win)) {
+        return;
+    }
+
+    hd_create_info = *vb_create_info;
+    hd_create_info.width *= tig_window_hd_scale;
+    hd_create_info.height *= tig_window_hd_scale;
+
+    if (tig_video_buffer_create(&hd_create_info, &(win->hd_buffer)) != TIG_OK) {
+        win->hd_buffer = NULL;
+        return;
+    }
+
+    tig_window_hd_sync(win, NULL);
+}
+
 void tig_window_screen_size(int* width_ptr, int* height_ptr)
 {
     *width_ptr = tig_window_screen_rect.width;
@@ -158,6 +242,9 @@ int tig_window_init(TigInitInfo* init_info)
         tig_window_world_width = 0;
         tig_window_world_height = 0;
     }
+
+    // REMASTER: The video module has decided the interface layer scale.
+    tig_window_hd_scale = tig_video_ui_hd_scale_get();
 
     for (index = 0; index < TIG_WINDOW_MAX; index++) {
         windows[index].usage = TIG_WINDOW_USAGE_FREE;
@@ -253,6 +340,9 @@ int tig_window_create(TigWindowData* window_data, tig_window_handle_t* window_ha
         return rc;
     }
 
+    // REMASTER: HD mirror of the buffer (interface windows only).
+    tig_window_hd_create(win, &vb_create_info);
+
     if ((tig_window_ctx_flags & TIG_INITIALIZE_SCRATCH_BUFFER) != 0) {
         if ((window_data->flags & TIG_WINDOW_TRANSPARENT) != 0) {
             vb_create_info.flags &= ~TIG_VIDEO_BUFFER_CREATE_COLOR_KEY;
@@ -317,6 +407,11 @@ int tig_window_destroy(tig_window_handle_t window_handle)
     }
 
     tig_video_buffer_destroy(win->video_buffer);
+
+    if (win->hd_buffer != NULL) {
+        tig_video_buffer_destroy(win->hd_buffer);
+        win->hd_buffer = NULL;
+    }
 
     if ((tig_window_ctx_flags & TIG_INITIALIZE_SCRATCH_BUFFER) != 0
         && (win->flags & TIG_WINDOW_TRANSPARENT) != 0) {
@@ -565,7 +660,7 @@ void sub_51D050(TigRect* src_rect, TigVideoBuffer* dst_video_buffer, int dx, int
                             vb_blit_info.dst_rect = &blt_dst_rect;
                             tig_video_buffer_blit(&vb_blit_info);
                         } else {
-                            tig_video_blit(src_video_buffer, &blt_src_rect, &blt_dst_rect);
+                            tig_window_hd_present(win, src_video_buffer, &blt_src_rect, &blt_dst_rect);
                         }
 
                         num_clips = tig_rect_clip(&(curr->rect), &(win->frame), clips);
@@ -628,7 +723,7 @@ void sub_51D050(TigRect* src_rect, TigVideoBuffer* dst_video_buffer, int dx, int
             vb_blit_info.dst_rect = &blt_dst_rect;
             tig_video_buffer_blit(&vb_blit_info);
         } else {
-            tig_video_blit(wins[v38]->video_buffer, &blt_src_rect, &blt_dst_rect);
+            tig_window_hd_present(wins[v38], wins[v38]->video_buffer, &blt_src_rect, &blt_dst_rect);
         }
 
         v38--;
@@ -674,6 +769,8 @@ int tig_window_fill(tig_window_handle_t window_handle, TigRect* rect, tig_color_
         return rc;
     }
 
+    tig_window_hd_sync(win, &clamped_normalized_rect);
+
     clamped_normalized_rect.x += win->frame.x;
     clamped_normalized_rect.y += win->frame.y;
     if ((win->flags & TIG_WINDOW_HIDDEN) == 0) {
@@ -713,6 +810,10 @@ int tig_window_line(tig_window_handle_t window_handle, TigLine* line, tig_color_
     }
 
     rc = tig_video_buffer_line(win->video_buffer, line, &dirty_rect, color);
+
+    if (rc == TIG_OK) {
+        tig_window_hd_sync(win, &dirty_rect);
+    }
 
     dirty_rect.x += win->frame.x;
     dirty_rect.y += win->frame.y;
@@ -838,7 +939,20 @@ int tig_window_blit(TigWindowBlitInfo* win_blit_info)
     // vb_blit_info.field_1C = win_blit_info->field_24;
 
     vb_blit_info.dst_rect = win_blit_info->dst_rect;
-    return tig_video_buffer_blit(&vb_blit_info);
+
+    // REMASTER: Mirror window destinations into their HD buffer.
+    {
+        int rc = tig_video_buffer_blit(&vb_blit_info);
+
+        if (rc == TIG_OK
+            && (win_blit_info->type == TIG_WINDOW_BLIT_WINDOW_TO_WINDOW
+                || win_blit_info->type == TIG_WINDOW_BLIT_VIDEO_BUFFER_TO_WINDOW)) {
+            dst_window_index = tig_window_handle_to_index(win_blit_info->dst_window_handle);
+            tig_window_hd_sync(&(windows[dst_window_index]), win_blit_info->dst_rect);
+        }
+
+        return rc;
+    }
 }
 
 // 0x51DA80
@@ -863,6 +977,8 @@ int tig_window_blit_art(tig_window_handle_t window_handle, TigArtBlitInfo* blit_
     if (rc != TIG_OK) {
         return rc;
     }
+
+    tig_window_hd_sync(win, blit_info->dst_rect);
 
     rect = *(blit_info->dst_rect);
     rect.x += win->frame.x;
@@ -928,6 +1044,8 @@ int tig_window_scroll(tig_window_handle_t window_handle, int dx, int dy)
         return rc;
     }
 
+    tig_window_hd_sync(window, NULL);
+
     if ((window->flags & TIG_WINDOW_HIDDEN) == 0) {
         tig_window_invalidate_rect(&(window->frame));
     }
@@ -987,6 +1105,8 @@ int tig_window_scroll_rect(tig_window_handle_t window_handle, TigRect* rect, int
         return rc;
     }
 
+    tig_window_hd_sync(window, rect);
+
     if ((window->flags & TIG_WINDOW_HIDDEN) == 0) {
         tig_window_invalidate_rect(&(window->frame));
     }
@@ -1021,6 +1141,8 @@ int tig_window_copy(tig_window_handle_t dst_window_handle, TigRect* dst_rect, ti
     if (rc != TIG_OK) {
         return rc;
     }
+
+    tig_window_hd_sync(&(windows[dst_window_index]), dst_rect);
 
     if ((windows[dst_window_index].flags & TIG_WINDOW_HIDDEN) == 0) {
         dirty_rect.x = dst_rect->x + windows[dst_window_index].frame.x;
@@ -1058,6 +1180,8 @@ int tig_window_copy_from_vbuffer(tig_window_handle_t dst_window_handle, TigRect*
     if (rc != TIG_OK) {
         return rc;
     }
+
+    tig_window_hd_sync(&(windows[dst_window_index]), dst_rect);
 
     if ((windows[dst_window_index].flags & TIG_WINDOW_HIDDEN) == 0) {
         dirty_rect.x = dst_rect->x + windows[dst_window_index].frame.x;
@@ -1127,6 +1251,10 @@ int tig_window_tint(tig_window_handle_t window_handle, TigRect* rect, int a3, in
 
     rc = tig_video_buffer_tint(win->video_buffer, &dirty_rect, a3, a4);
 
+    if (rc == TIG_OK) {
+        tig_window_hd_sync(win, &dirty_rect);
+    }
+
     dirty_rect.x += win->frame.x;
     dirty_rect.y += win->frame.y;
 
@@ -1164,6 +1292,10 @@ int tig_window_text_write(tig_window_handle_t window_handle, const char* str, Ti
     }
 
     rc = tig_font_write(win->video_buffer, str, rect, &dirty_rect);
+
+    if (rc == TIG_OK) {
+        tig_window_hd_sync(win, &dirty_rect);
+    }
 
     dirty_rect.x += win->frame.x;
     dirty_rect.y += win->frame.y;
@@ -1568,6 +1700,10 @@ int tig_window_vbid_get(tig_window_handle_t window_handle, TigVideoBuffer** vide
     win = &(windows[window_index]);
 
     *video_buffer_ptr = win->video_buffer;
+
+    // REMASTER: The caller may draw into the raw buffer without telling us;
+    // rebuild the HD buffer from it whenever the window is composed.
+    win->hd_legacy = true;
 
     return TIG_OK;
 }

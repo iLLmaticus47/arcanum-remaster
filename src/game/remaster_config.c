@@ -22,6 +22,7 @@ void remaster_config_load(void)
 
     remaster_config.ui_scale = 1.5f;
     remaster_config.filter = 1;
+    remaster_config.ui_hd = false;
 
     stream = fopen(REMASTER_CONFIG_PATH, "rt");
     if (stream == NULL) {
@@ -63,6 +64,15 @@ void remaster_config_parse_line(char* line)
     *sep = '\0';
     key = remaster_config_trim(line);
     value = remaster_config_trim(sep + 1);
+
+    if (SDL_strcasecmp(key, "UiHD") == 0) {
+        if (SDL_strcasecmp(value, "on") == 0 || SDL_strcmp(value, "1") == 0) {
+            remaster_config.ui_hd = true;
+        } else if (SDL_strcasecmp(value, "off") == 0 || SDL_strcmp(value, "0") == 0) {
+            remaster_config.ui_hd = false;
+        }
+        return;
+    }
 
     if (SDL_strcasecmp(key, "Filter") == 0) {
         if (SDL_strcasecmp(value, "smooth") == 0) {

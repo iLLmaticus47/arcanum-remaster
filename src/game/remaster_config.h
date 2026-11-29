@@ -18,6 +18,9 @@ typedef struct RemasterConfig {
 
     // How the picture is stretched to the screen: 0 = sharp, 1 = smooth.
     int filter;
+
+    // Draw the interface at twice its size internally (for HD interface art).
+    bool ui_hd;
 } RemasterConfig;
 
 void remaster_config_load(void);

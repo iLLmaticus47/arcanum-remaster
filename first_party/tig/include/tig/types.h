@@ -144,6 +144,11 @@ typedef struct TigInitInfo {
     // only): 0 = "sharp" (pixel-art scaling), 1 = "smooth" (Lanczos shader on
     // the GPU renderer; falls back to sharp when unavailable).
     int upscale_filter;
+
+    // REMASTER: Draw interface windows into buffers twice their size (layered
+    // rendering only), so high-resolution interface art can be shown. Off:
+    // the interface is drawn at its own size as before.
+    bool ui_hd;
 } TigInitInfo;
 
 #ifdef __cplusplus

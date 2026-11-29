@@ -51,6 +51,11 @@ typedef struct TigVideoState {
     bool world_visible;
     int world_suppressed;
 
+    // REMASTER: Internal scale of the interface layer (1, or 2 with UiHD). The
+    // screen surface is that many times the interface space; coordinates given
+    // to tig_video_blit / tig_video_fill stay in interface space.
+    int ui_hd_scale;
+
     // REMASTER: "Smooth" upscaling shader (GPU renderer only).
     int upscale_filter;
     SDL_GPUShader* upscale_shader;
@@ -224,6 +229,32 @@ int tig_video_blit(TigVideoBuffer* src_video_buffer, TigRect* src_rect, TigRect*
         return rc;
     }
 
+    // REMASTER: With an HD interface layer, `dst_rect` is in interface space
+    // and is scaled to the surface. A source that already has the scaled size
+    // (an HD window buffer) is copied as is, anything else (cursor, movies) is
+    // stretched. SDL clips against the surface either way.
+    if (tig_video_state.ui_hd_scale > 1) {
+        int scale = tig_video_state.ui_hd_scale;
+
+        native_src_rect.x = src_rect->x;
+        native_src_rect.y = src_rect->y;
+        native_src_rect.w = src_rect->width;
+        native_src_rect.h = src_rect->height;
+
+        native_dst_rect.x = dst_rect->x * scale;
+        native_dst_rect.y = dst_rect->y * scale;
+        native_dst_rect.w = dst_rect->width * scale;
+        native_dst_rect.h = dst_rect->height * scale;
+
+        if (native_src_rect.w == native_dst_rect.w && native_src_rect.h == native_dst_rect.h) {
+            SDL_BlitSurface(src_video_buffer->surface, &native_src_rect, tig_video_state.surface, &native_dst_rect);
+        } else {
+            SDL_BlitSurfaceScaled(src_video_buffer->surface, &native_src_rect, tig_video_state.surface, &native_dst_rect, SDL_SCALEMODE_NEAREST);
+        }
+
+        return TIG_OK;
+    }
+
     native_src_rect.x = src_rect->x;
     native_src_rect.y = src_rect->y;
     native_src_rect.w = src_rect->width;
@@ -260,10 +291,10 @@ int tig_video_fill(const TigRect* rect, tig_color_t color)
         return rc;
     }
 
-    native_rect.x = clamped_rect.x;
-    native_rect.y = clamped_rect.y;
-    native_rect.w = clamped_rect.width;
-    native_rect.h = clamped_rect.height;
+    native_rect.x = clamped_rect.x * tig_video_state.ui_hd_scale;
+    native_rect.y = clamped_rect.y * tig_video_state.ui_hd_scale;
+    native_rect.w = clamped_rect.width * tig_video_state.ui_hd_scale;
+    native_rect.h = clamped_rect.height * tig_video_state.ui_hd_scale;
 
     if (!SDL_FillSurfaceRect(tig_video_state.surface, &native_rect, color)) {
         return TIG_ERR_GENERIC;
@@ -1319,6 +1350,10 @@ bool tig_video_window_create(TigInitInfo* init_info)
     // REMASTER: With layered rendering the window keeps the size of the world
     // view (as before); the interface space is smaller, i.e. magnified more.
     bool layered = init_info->world_width > 0 && init_info->world_height > 0;
+
+    // REMASTER: HD interface layer (see `TigInitInfo::ui_hd`).
+    tig_video_state.ui_hd_scale = layered && init_info->ui_hd ? 2 : 1;
+
     int base_width = layered ? init_info->world_width : init_info->width;
     int base_height = layered ? init_info->world_height : init_info->height;
 
@@ -1462,8 +1497,8 @@ bool tig_video_window_create(TigInitInfo* init_info)
     SDL_Texture* texture = SDL_CreateTexture(renderer,
         layered ? SDL_PIXELFORMAT_ARGB8888 : SDL_PIXELFORMAT_XRGB8888,
         SDL_TEXTUREACCESS_STREAMING,
-        init_info->width,
-        init_info->height);
+        init_info->width * tig_video_state.ui_hd_scale,
+        init_info->height * tig_video_state.ui_hd_scale);
     if (texture == NULL) {
         SDL_DestroyRenderer(renderer);
         SDL_DestroyWindow(window);
@@ -1521,7 +1556,9 @@ bool tig_video_window_create(TigInitInfo* init_info)
     SDL_PropertiesID texture_props = SDL_GetTextureProperties(texture);
     SDL_PixelFormat format = (SDL_PixelFormat)SDL_GetNumberProperty(texture_props, SDL_PROP_TEXTURE_FORMAT_NUMBER, 0);
 
-    SDL_Surface* surface = SDL_CreateSurface(init_info->width, init_info->height, format);
+    SDL_Surface* surface = SDL_CreateSurface(init_info->width * tig_video_state.ui_hd_scale,
+        init_info->height * tig_video_state.ui_hd_scale,
+        format);
     if (surface == NULL) {
         SDL_DestroyTexture(texture);
         SDL_DestroyRenderer(renderer);
@@ -1645,7 +1682,10 @@ bool tig_video_upscale_init(SDL_Renderer* renderer, SDL_Texture* ui_texture, SDL
     }
 
     tig_video_state.upscale_world_state = tig_video_upscale_state_create(renderer, init_info->world_width, init_info->world_height, true);
-    tig_video_state.upscale_ui_state = tig_video_upscale_state_create(renderer, init_info->width, init_info->height, false);
+    tig_video_state.upscale_ui_state = tig_video_upscale_state_create(renderer,
+        init_info->width * tig_video_state.ui_hd_scale,
+        init_info->height * tig_video_state.ui_hd_scale,
+        false);
     if (tig_video_state.upscale_world_state == NULL || tig_video_state.upscale_ui_state == NULL) {
         tig_video_upscale_exit();
         return false;
@@ -1687,6 +1727,53 @@ void tig_video_upscale_exit(void)
         }
         tig_video_state.upscale_shader = NULL;
     }
+}
+
+// REMASTER: HD interface layer ------------------------------------------------
+
+int tig_video_ui_hd_scale_get(void)
+{
+    return tig_video_state.ui_hd_scale > 0 ? tig_video_state.ui_hd_scale : 1;
+}
+
+// Copies `src_rect` of `src` into `dst_rect` of `dst`, stretching with
+// nearest-neighbour sampling. Unlike a normal blit it copies every pixel,
+// including color-keyed ones, so `dst` becomes an exact enlarged copy.
+int tig_video_buffer_copy_scaled(TigVideoBuffer* src, const TigRect* src_rect, TigVideoBuffer* dst, const TigRect* dst_rect)
+{
+    SDL_Rect native_src_rect;
+    SDL_Rect native_dst_rect;
+    SDL_BlendMode blend_mode = SDL_BLENDMODE_NONE;
+    bool had_color_key;
+    Uint32 color_key = 0;
+    bool ok;
+
+    native_src_rect.x = src_rect->x;
+    native_src_rect.y = src_rect->y;
+    native_src_rect.w = src_rect->width;
+    native_src_rect.h = src_rect->height;
+
+    native_dst_rect.x = dst_rect->x;
+    native_dst_rect.y = dst_rect->y;
+    native_dst_rect.w = dst_rect->width;
+    native_dst_rect.h = dst_rect->height;
+
+    had_color_key = SDL_SurfaceHasColorKey(src->surface);
+    if (had_color_key) {
+        SDL_GetSurfaceColorKey(src->surface, &color_key);
+        SDL_SetSurfaceColorKey(src->surface, false, 0);
+    }
+    SDL_GetSurfaceBlendMode(src->surface, &blend_mode);
+    SDL_SetSurfaceBlendMode(src->surface, SDL_BLENDMODE_NONE);
+
+    ok = SDL_BlitSurfaceScaled(src->surface, &native_src_rect, dst->surface, &native_dst_rect, SDL_SCALEMODE_NEAREST);
+
+    SDL_SetSurfaceBlendMode(src->surface, blend_mode);
+    if (had_color_key) {
+        SDL_SetSurfaceColorKey(src->surface, true, color_key);
+    }
+
+    return ok ? TIG_OK : TIG_ERR_GENERIC;
 }
 
 // REMASTER: World layer control (layered rendering only).
