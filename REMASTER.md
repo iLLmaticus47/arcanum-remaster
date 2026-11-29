@@ -70,6 +70,9 @@ You must own Arcanum to play. This repository contains no game data.
 - Tab toggles permanent highlighting of interactive objects (Left Alt still highlights while
   held).
 - Mouse wheel turns logbook pages and scrolls the message history on the bottom bar.
+- Town map zoom: the mouse wheel over the town map zooms out (down) up to 4x and back in
+  (up), keeping the same spot in the middle. Tiles are reduced by averaging and cached;
+  notes, the party, routes and clicks work at every zoom.
 - Test mode `-roundtrip:<dst slot>:<save>`: loads a save, writes it back and exits.
 - Developer switch `-autoload:<save>` (must be last): loads a save straight from the main menu.
 

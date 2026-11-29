@@ -16,6 +16,8 @@ param(
     [string] $Save,
     [string[]] $Keys = @(),          # e.g. "I", "C", "L", "W", "ESCAPE", "TAB", "F1"...
     [string[]] $Clicks = @(),        # left clicks "x,y" in window client pixels, sent only to the game window
+    [string[]] $Wheel = @(),         # mouse wheel "x,y,notches" after the keys (negative = down), sent only to the game window
+    [string[]] $ClicksAfter = @(),   # left clicks "x,y" after the keys and the wheel
     [int] $ClickWaitMs = 3000,
     [int] $LoadWaitSec = 12,
     [int] $KeyWaitMs = 1500,
@@ -83,6 +85,35 @@ try {
         Start-Sleep -Milliseconds 80
         [ArcWin]::keybd_event([byte]$code, $scan, 2, [UIntPtr]::Zero)
         Start-Sleep -Milliseconds $KeyWaitMs
+    }
+
+    # Wheel notches, posted to the game window (after moving the cursor there).
+    foreach ($wh in $Wheel) {
+        $v = $wh -split ','
+        $lp = [IntPtr](([int]$v[1] -shl 16) -bor ([int]$v[0] -band 0xFFFF))
+        [ArcWin]::PostMessage($h, 0x0200, [IntPtr]::Zero, $lp) | Out-Null       # WM_MOUSEMOVE
+        Start-Sleep -Milliseconds 300
+        $pt = New-Object System.Drawing.Point ([int]$v[0]), ([int]$v[1])
+        [ArcWin]::ClientToScreen($h, [ref]$pt) | Out-Null
+        $screen = [IntPtr]((($pt.Y -band 0xFFFF) -shl 16) -bor ($pt.X -band 0xFFFF))
+        $notches = [int]$v[2]
+        for ($i = 0; $i -lt [math]::Abs($notches); $i++) {
+            $delta = if ($notches -lt 0) { -120 } else { 120 }
+            [ArcWin]::PostMessage($h, 0x020A, [IntPtr](($delta -band 0xFFFF) -shl 16), $screen) | Out-Null   # WM_MOUSEWHEEL
+            Start-Sleep -Milliseconds 600
+        }
+        Start-Sleep -Milliseconds $KeyWaitMs
+    }
+
+    foreach ($c in $ClicksAfter) {
+        $xy = $c -split ','
+        $lp = [IntPtr](([int]$xy[1] -shl 16) -bor ([int]$xy[0] -band 0xFFFF))
+        [ArcWin]::PostMessage($h, 0x0200, [IntPtr]::Zero, $lp) | Out-Null   # WM_MOUSEMOVE
+        Start-Sleep -Milliseconds 300
+        [ArcWin]::PostMessage($h, 0x0201, [IntPtr]1, $lp) | Out-Null        # WM_LBUTTONDOWN
+        Start-Sleep -Milliseconds 80
+        [ArcWin]::PostMessage($h, 0x0202, [IntPtr]::Zero, $lp) | Out-Null   # WM_LBUTTONUP
+        Start-Sleep -Milliseconds $ClickWaitMs
     }
 
     # Capture only the game window's own content (never whatever else is on screen).
