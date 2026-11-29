@@ -3617,7 +3617,9 @@ static bool script_describe_value(int type, int value, unsigned int counters, in
     return false;
 }
 
-static int script_describe_action(ScriptAction* action, unsigned int counters, char lines[][SCRIPT_DESCRIBE_LINE], int cnt, int max)
+// 	imes: how many times the script repeats its effects (0 = once); worn:
+// the script runs while the item is worn.
+static int script_describe_action(ScriptAction* action, unsigned int counters, int times, bool worn, char lines[][SCRIPT_DESCRIBE_LINE], int cnt, int max)
 {
     char text[SCRIPT_DESCRIBE_LINE];
     char effect[SCRIPT_DESCRIBE_LINE];
@@ -3645,9 +3647,12 @@ static int script_describe_action(ScriptAction* action, unsigned int counters, c
         break;
     case SAT_ADD_EFFECT:
         if (script_describe_value(action->op_type[1], action->op_value[1], counters, &value)) {
-            effect_describe(value, effect, sizeof(effect));
+            effect_describe(value, times > 0 ? times : 1, effect, sizeof(effect));
             if (effect[0] != '\0') {
-                snprintf(text, sizeof(text), "Effect: %s", effect);
+                snprintf(text, sizeof(text), "%s%s%s",
+                    worn ? "While worn: " : "Effect: ",
+                    effect,
+                    times > 0 ? " (by aptitude)" : "");
             }
         }
         break;
@@ -3726,6 +3731,9 @@ int script_describe_item_use(int64_t item_obj, char lines[][SCRIPT_DESCRIBE_LINE
         return 0;
     }
 
+    bool worn = false;
+    int times = 0;
+
     // What it does when used, then what it does while worn.
     obj_arrayfield_script_get(item_obj, OBJ_F_SCRIPTS_IDX, SAP_USE, &scr);
     if (scr.num == SCRIPT_GENERIC_MAGIC_POTION) {
@@ -3733,6 +3741,7 @@ int script_describe_item_use(int64_t item_obj, char lines[][SCRIPT_DESCRIBE_LINE
     }
 
     if (scr.num <= 0) {
+        worn = true;
         obj_arrayfield_script_get(item_obj, OBJ_F_SCRIPTS_IDX, SAP_WIELD_ON, &scr);
         if (scr.num <= 0) {
             obj_arrayfield_script_get(item_obj, OBJ_F_SCRIPTS_IDX, SAP_INSERT_ITEM, &scr);
@@ -3748,9 +3757,23 @@ int script_describe_item_use(int64_t item_obj, char lines[][SCRIPT_DESCRIBE_LINE
         return 0;
     }
 
+    // Scripts that add an effect several times, scaled by the wearer's
+    // aptitude, first fetch the full count with "get magictech adjustment".
     for (index = 0; index < script_file->num_entries; index++) {
-        cnt = script_describe_action(&(script_file->entries[index].action), scr.hdr.counters, lines, cnt, max);
-        cnt = script_describe_action(&(script_file->entries[index].els), scr.hdr.counters, lines, cnt, max);
+        ScriptAction* action = &(script_file->entries[index].action);
+        int value;
+
+        if (action->type == SAT_GET_MAGICTECH_ADJUSTMENT_EX
+            && script_describe_value(action->op_type[0], action->op_value[0], scr.hdr.counters, &value)
+            && value > 0) {
+            times = value;
+            break;
+        }
+    }
+
+    for (index = 0; index < script_file->num_entries; index++) {
+        cnt = script_describe_action(&(script_file->entries[index].action), scr.hdr.counters, times, worn, lines, cnt, max);
+        cnt = script_describe_action(&(script_file->entries[index].els), scr.hdr.counters, times, worn, lines, cnt, max);
     }
 
     script_unlock(scr.num);

@@ -7727,56 +7727,43 @@ typedef struct ItemTooltipLine {
 } ItemTooltipLine;
 
 // Whether magic adjustments of `obj` may be shown (same rule as the message box).
-static bool intgame_item_tooltip_magic_known(int64_t obj)
+// The magickal part of a stat as the game applies it to `pc_obj` (see
+// item_adjust_magic); hidden while a magickal item is unidentified.
+static int intgame_item_tooltip_scaled(int64_t obj, int64_t pc_obj, int raw)
 {
-    return obj_field_int32_get(obj, OBJ_F_ITEM_MAGIC_TECH_COMPLEXITY) > 0
-        && item_is_identified(obj);
+    int complexity = obj_field_int32_get(obj, OBJ_F_ITEM_MAGIC_TECH_COMPLEXITY);
+
+    if (raw == 0 || (complexity > 0 && !item_is_identified(obj))) {
+        return 0;
+    }
+
+    return item_adjust_magic(obj, pc_obj, raw);
 }
 
 // Twice the average normal damage (keeps halves exact).
-static int intgame_item_tooltip_weapon_damage_x2(int64_t obj)
+static int intgame_item_tooltip_weapon_damage_x2(int64_t obj, int64_t pc_obj)
 {
-    int value = obj_arrayfield_int32_get(obj, OBJ_F_WEAPON_DAMAGE_LOWER_IDX, 0)
-        + obj_arrayfield_int32_get(obj, OBJ_F_WEAPON_DAMAGE_UPPER_IDX, 0);
-
-    if (intgame_item_tooltip_magic_known(obj)) {
-        value += 2 * obj_arrayfield_int32_get(obj, OBJ_F_WEAPON_MAGIC_DAMAGE_ADJ_IDX, 0);
-    }
-
-    return value;
+    return obj_arrayfield_int32_get(obj, OBJ_F_WEAPON_DAMAGE_LOWER_IDX, 0)
+        + obj_arrayfield_int32_get(obj, OBJ_F_WEAPON_DAMAGE_UPPER_IDX, 0)
+        + 2 * intgame_item_tooltip_scaled(obj, pc_obj, obj_arrayfield_int32_get(obj, OBJ_F_WEAPON_MAGIC_DAMAGE_ADJ_IDX, 0));
 }
 
-static int intgame_item_tooltip_weapon_to_hit(int64_t obj)
+static int intgame_item_tooltip_weapon_to_hit(int64_t obj, int64_t pc_obj)
 {
-    int value = obj_field_int32_get(obj, OBJ_F_WEAPON_BONUS_TO_HIT);
-
-    if (intgame_item_tooltip_magic_known(obj)) {
-        value += obj_field_int32_get(obj, OBJ_F_WEAPON_MAGIC_HIT_ADJ);
-    }
-
-    return value;
+    return obj_field_int32_get(obj, OBJ_F_WEAPON_BONUS_TO_HIT)
+        + intgame_item_tooltip_scaled(obj, pc_obj, obj_field_int32_get(obj, OBJ_F_WEAPON_MAGIC_HIT_ADJ));
 }
 
-static int intgame_item_tooltip_armor_ac(int64_t obj)
+static int intgame_item_tooltip_armor_ac(int64_t obj, int64_t pc_obj)
 {
-    int value = obj_field_int32_get(obj, OBJ_F_ARMOR_AC_ADJ);
-
-    if (intgame_item_tooltip_magic_known(obj)) {
-        value += obj_field_int32_get(obj, OBJ_F_ARMOR_MAGIC_AC_ADJ);
-    }
-
-    return value;
+    return obj_field_int32_get(obj, OBJ_F_ARMOR_AC_ADJ)
+        + intgame_item_tooltip_scaled(obj, pc_obj, obj_field_int32_get(obj, OBJ_F_ARMOR_MAGIC_AC_ADJ));
 }
 
-static int intgame_item_tooltip_armor_dr(int64_t obj)
+static int intgame_item_tooltip_armor_dr(int64_t obj, int64_t pc_obj)
 {
-    int value = obj_arrayfield_int32_get(obj, OBJ_F_ARMOR_RESISTANCE_ADJ_IDX, RESISTANCE_TYPE_NORMAL);
-
-    if (intgame_item_tooltip_magic_known(obj)) {
-        value += obj_arrayfield_int32_get(obj, OBJ_F_ARMOR_MAGIC_RESISTANCE_ADJ_IDX, RESISTANCE_TYPE_NORMAL);
-    }
-
-    return value;
+    return obj_arrayfield_int32_get(obj, OBJ_F_ARMOR_RESISTANCE_ADJ_IDX, RESISTANCE_TYPE_NORMAL)
+        + intgame_item_tooltip_scaled(obj, pc_obj, obj_arrayfield_int32_get(obj, OBJ_F_ARMOR_MAGIC_RESISTANCE_ADJ_IDX, RESISTANCE_TYPE_NORMAL));
 }
 
 // REMASTER: Item details for the tooltip: every number that matters for the
@@ -7799,29 +7786,54 @@ static int intgame_item_tooltip_add(ItemTooltipLine* lines, int cnt, int max, ti
     return cnt + 1;
 }
 
-// "<label> <min>-<max>" of a weapon damage type, with magick adjustment when
-// known; empty when the weapon does none.
-static bool intgame_item_tooltip_damage(int64_t obj, int type, bool magic_known, char* buffer, size_t maxlen)
+// The magickal part of a stat as the game applies it to `pc_obj`: scaled by
+// how well they use magick (magickal items) or how little the item's
+// technology suits a magick user (penalties of technological items). Zero
+// when hidden (unidentified magickal item).
+static int intgame_item_tooltip_magic(int64_t item_obj, int64_t pc_obj, int raw, bool applies)
+{
+    if (!applies || raw == 0) {
+        return 0;
+    }
+
+    return item_adjust_magic(item_obj, pc_obj, raw);
+}
+
+// "<total>" or "<total> (<base> <+magick>)" when part of it is magickal.
+static void intgame_item_tooltip_value(char* buffer, size_t maxlen, int base, int magic, const char* suffix)
+{
+    if (magic == 0) {
+        snprintf(buffer, maxlen, "%d%s", base, suffix);
+    } else {
+        snprintf(buffer, maxlen, "%d%s (%d %+d)", base + magic, suffix, base, magic);
+    }
+}
+
+// "<min>-<max>" of a weapon damage type with its magickal part; false when
+// the weapon does none.
+static bool intgame_item_tooltip_damage(int64_t obj, int64_t pc_obj, int type, bool magic_applies, char* buffer, size_t maxlen)
 {
     int min = obj_arrayfield_int32_get(obj, OBJ_F_WEAPON_DAMAGE_LOWER_IDX, type);
     int max = obj_arrayfield_int32_get(obj, OBJ_F_WEAPON_DAMAGE_UPPER_IDX, type);
+    int adj = intgame_item_tooltip_magic(obj, pc_obj, obj_arrayfield_int32_get(obj, OBJ_F_WEAPON_MAGIC_DAMAGE_ADJ_IDX, type), magic_applies);
 
-    if (magic_known) {
-        int adj = obj_arrayfield_int32_get(obj, OBJ_F_WEAPON_MAGIC_DAMAGE_ADJ_IDX, type);
-        min += adj;
-        max += adj;
-    }
-
-    if (max <= 0) {
+    if (max + adj <= 0) {
         buffer[0] = '\0';
         return false;
     }
 
     if (min == max) {
-        snprintf(buffer, maxlen, "%d", max);
+        snprintf(buffer, maxlen, "%d", max + adj);
     } else {
-        snprintf(buffer, maxlen, "%d-%d", SDL_max(min, 0), max);
+        snprintf(buffer, maxlen, "%d-%d", SDL_max(min + adj, 0), max + adj);
     }
+
+    if (adj != 0) {
+        char part[32];
+        snprintf(part, sizeof(part), " (%+d)", adj);
+        SDL_strlcat(buffer, part, maxlen);
+    }
+
     return true;
 }
 
@@ -7838,18 +7850,21 @@ static int intgame_item_tooltip_details(int64_t pc_obj, int64_t item_obj, int ob
     };
     static const char* resistance_names[5] = { "Damage", "Fire", "Electrical", "Poison", "Magick" };
     int complexity = obj_field_int32_get(item_obj, OBJ_F_ITEM_MAGIC_TECH_COMPLEXITY);
-    bool magic_known = complexity > 0 && item_is_identified(item_obj);
     bool unidentified = complexity > 0 && !item_is_identified(item_obj);
+    // Magickal bonuses once identified; technology's penalties always.
+    bool magic_applies = (complexity > 0 && item_is_identified(item_obj)) || complexity < 0;
+    bool tech_penalties = false;
     char text[MAX_STRING];
     char part[64];
     int cnt = 0;
     int value;
+    int magic;
     int index;
     unsigned int techs;
 
     if (obj_type == OBJ_TYPE_WEAPON) {
         // Main damage, then the other kinds on one line.
-        if (intgame_item_tooltip_damage(item_obj, 0, magic_known, part, sizeof(part))) {
+        if (intgame_item_tooltip_damage(item_obj, pc_obj, 0, magic_applies, part, sizeof(part))) {
             cnt = intgame_item_tooltip_add(lines, cnt, max, intgame_flare12_white_font, "Damage %s", part);
         }
 
@@ -7858,7 +7873,7 @@ static int intgame_item_tooltip_details(int64_t pc_obj, int64_t item_obj, int ob
         {
             static const int extra_types[4] = { 3, 2, 1, 4 };
             for (index = 0; index < 4; index++) {
-                if (intgame_item_tooltip_damage(item_obj, extra_types[index], magic_known, part, sizeof(part))) {
+                if (intgame_item_tooltip_damage(item_obj, pc_obj, extra_types[index], magic_applies, part, sizeof(part))) {
                     if (text[0] != '\0') {
                         SDL_strlcat(text, ", ", sizeof(text));
                     }
@@ -7872,25 +7887,28 @@ static int intgame_item_tooltip_details(int64_t pc_obj, int64_t item_obj, int ob
             cnt = intgame_item_tooltip_add(lines, cnt, max, intgame_flare12_white_font, "%s", text);
         }
 
-        value = intgame_item_tooltip_weapon_to_hit(item_obj);
-        if (value != 0) {
-            cnt = intgame_item_tooltip_add(lines, cnt, max, intgame_flare12_white_font, "To-hit %+d", value);
+        value = obj_field_int32_get(item_obj, OBJ_F_WEAPON_BONUS_TO_HIT);
+        magic = intgame_item_tooltip_magic(item_obj, pc_obj, obj_field_int32_get(item_obj, OBJ_F_WEAPON_MAGIC_HIT_ADJ), magic_applies);
+        if (value != 0 || magic != 0) {
+            if (magic == 0) {
+                cnt = intgame_item_tooltip_add(lines, cnt, max, intgame_flare12_white_font, "To-hit %+d", value);
+            } else {
+                cnt = intgame_item_tooltip_add(lines, cnt, max, intgame_flare12_white_font, "To-hit %+d (%+d %+d)", value + magic, value, magic);
+            }
         }
 
         value = obj_field_int32_get(item_obj, OBJ_F_WEAPON_SPEED_FACTOR);
-        if (magic_known) {
-            value += obj_field_int32_get(item_obj, OBJ_F_WEAPON_MAGIC_SPEED_ADJ);
-        }
-        if (value != 0) {
-            cnt = intgame_item_tooltip_add(lines, cnt, max, intgame_flare12_white_font, "Speed %d", value);
+        magic = intgame_item_tooltip_magic(item_obj, pc_obj, obj_field_int32_get(item_obj, OBJ_F_WEAPON_MAGIC_SPEED_ADJ), magic_applies);
+        if (value != 0 || magic != 0) {
+            intgame_item_tooltip_value(part, sizeof(part), value, magic, "");
+            cnt = intgame_item_tooltip_add(lines, cnt, max, intgame_flare12_white_font, "Speed %s", part);
         }
 
         value = obj_field_int32_get(item_obj, OBJ_F_WEAPON_RANGE);
-        if (magic_known) {
-            value += obj_field_int32_get(item_obj, OBJ_F_WEAPON_MAGIC_RANGE_ADJ);
-        }
-        if (value > 1) {
-            cnt = intgame_item_tooltip_add(lines, cnt, max, intgame_flare12_white_font, "Range %d", value);
+        magic = intgame_item_tooltip_magic(item_obj, pc_obj, obj_field_int32_get(item_obj, OBJ_F_WEAPON_MAGIC_RANGE_ADJ), magic_applies);
+        if (value + magic > 1) {
+            intgame_item_tooltip_value(part, sizeof(part), value, magic, "");
+            cnt = intgame_item_tooltip_add(lines, cnt, max, intgame_flare12_white_font, "Range %s", part);
         }
 
         value = item_weapon_ammo_type(item_obj);
@@ -7911,45 +7929,55 @@ static int intgame_item_tooltip_details(int64_t pc_obj, int64_t item_obj, int ob
                 value);
         }
 
-        if (magic_known) {
-            value = obj_field_int32_get(item_obj, OBJ_F_WEAPON_MAGIC_CRIT_HIT_CHANCE);
-            if (value != 0) {
-                cnt = intgame_item_tooltip_add(lines, cnt, max, intgame_flare12_white_font, "Critical hits %+d%%", value);
-            }
-            value = obj_field_int32_get(item_obj, OBJ_F_WEAPON_MAGIC_CRIT_MISS_CHANCE);
-            if (value != 0) {
-                cnt = intgame_item_tooltip_add(lines, cnt, max, intgame_flare12_white_font, "Critical misses %+d%%", value);
-            }
+        magic = intgame_item_tooltip_magic(item_obj, pc_obj, obj_field_int32_get(item_obj, OBJ_F_WEAPON_MAGIC_CRIT_HIT_CHANCE), magic_applies);
+        if (magic != 0) {
+            cnt = intgame_item_tooltip_add(lines, cnt, max, intgame_flare12_white_font, "Critical hits %+d%%", magic);
         }
-    } else if (obj_type == OBJ_TYPE_ARMOR) {
-        value = intgame_item_tooltip_armor_ac(item_obj);
-        if (value != 0) {
-            cnt = intgame_item_tooltip_add(lines, cnt, max, intgame_flare12_white_font, "Armor class %d", value);
+        magic = intgame_item_tooltip_magic(item_obj, pc_obj, obj_field_int32_get(item_obj, OBJ_F_WEAPON_MAGIC_CRIT_MISS_CHANCE), magic_applies);
+        if (magic != 0) {
+            cnt = intgame_item_tooltip_add(lines, cnt, max, intgame_flare12_white_font, "Critical misses %+d%%", magic);
         }
 
-        text[0] = '\0';
-        for (index = 0; index < 5; index++) {
-            value = obj_arrayfield_int32_get(item_obj, OBJ_F_ARMOR_RESISTANCE_ADJ_IDX, resistance_types[index]);
-            if (magic_known) {
-                value += obj_arrayfield_int32_get(item_obj, OBJ_F_ARMOR_MAGIC_RESISTANCE_ADJ_IDX, resistance_types[index]);
-            }
-            if (value != 0) {
-                snprintf(part, sizeof(part), "%s%s %d%%", text[0] != '\0' ? ", " : "", resistance_names[index], value);
-                SDL_strlcat(text, part, sizeof(text));
-            }
+        tech_penalties = complexity < 0
+            && (obj_field_int32_get(item_obj, OBJ_F_WEAPON_MAGIC_HIT_ADJ) < 0
+                || obj_arrayfield_int32_get(item_obj, OBJ_F_WEAPON_MAGIC_DAMAGE_ADJ_IDX, 0) < 0);
+    } else if (obj_type == OBJ_TYPE_ARMOR) {
+        value = obj_field_int32_get(item_obj, OBJ_F_ARMOR_AC_ADJ);
+        magic = intgame_item_tooltip_magic(item_obj, pc_obj, obj_field_int32_get(item_obj, OBJ_F_ARMOR_MAGIC_AC_ADJ), magic_applies);
+        if (value != 0 || magic != 0) {
+            intgame_item_tooltip_value(part, sizeof(part), value, magic, "");
+            cnt = intgame_item_tooltip_add(lines, cnt, max, intgame_flare12_white_font, "Armor class %s", part);
         }
-        if (text[0] != '\0') {
-            cnt = intgame_item_tooltip_add(lines, cnt, max, intgame_flare12_white_font, "Resists %s", text);
+        tech_penalties = complexity < 0 && obj_field_int32_get(item_obj, OBJ_F_ARMOR_MAGIC_AC_ADJ) < 0;
+
+        // One line per resistance (with its magickal part).
+        for (index = 0; index < 5; index++) {
+            int raw = obj_arrayfield_int32_get(item_obj, OBJ_F_ARMOR_MAGIC_RESISTANCE_ADJ_IDX, resistance_types[index]);
+
+            value = obj_arrayfield_int32_get(item_obj, OBJ_F_ARMOR_RESISTANCE_ADJ_IDX, resistance_types[index]);
+            magic = intgame_item_tooltip_magic(item_obj, pc_obj, raw, magic_applies);
+            if (complexity < 0 && raw < 0) {
+                tech_penalties = true;
+            }
+            if (value != 0 || magic != 0) {
+                intgame_item_tooltip_value(part, sizeof(part), value, magic, "%");
+                cnt = intgame_item_tooltip_add(lines, cnt, max,
+                    value + magic < 0 ? intgame_flare12_red_font : intgame_flare12_white_font,
+                    "%s resistance %s", resistance_names[index], part);
+            }
         }
 
         value = obj_field_int32_get(item_obj, OBJ_F_ARMOR_SILENT_MOVE_ADJ);
-        if (magic_known) {
-            value += obj_field_int32_get(item_obj, OBJ_F_ARMOR_MAGIC_SILENT_MOVE_ADJ);
-        }
-        if (value != 0) {
+        magic = intgame_item_tooltip_magic(item_obj, pc_obj, obj_field_int32_get(item_obj, OBJ_F_ARMOR_MAGIC_SILENT_MOVE_ADJ), magic_applies);
+        if (value != 0 || magic != 0) {
+            if (magic == 0) {
+                snprintf(part, sizeof(part), "%+d", value);
+            } else {
+                snprintf(part, sizeof(part), "%+d (%+d %+d)", value + magic, value, magic);
+            }
             cnt = intgame_item_tooltip_add(lines, cnt, max,
-                value < 0 ? intgame_flare12_red_font : intgame_flare12_white_font,
-                "Prowling %+d", value);
+                value + magic < 0 ? intgame_flare12_red_font : intgame_flare12_white_font,
+                "Prowling %s", part);
         }
 
         if (item_armor_coverage(item_obj) == TIG_ART_ARMOR_COVERAGE_GAUNTLETS) {
@@ -7978,6 +8006,27 @@ static int intgame_item_tooltip_details(int64_t pc_obj, int64_t item_obj, int ob
         value = obj_field_int32_get(item_obj, OBJ_F_GENERIC_USAGE_COUNT_REMAINING);
         if (value > 0) {
             cnt = intgame_item_tooltip_add(lines, cnt, max, intgame_flare12_white_font, "Uses left %d", value);
+        }
+    }
+
+    // How well this character draws on the item's magick or technology.
+    if (obj_type == OBJ_TYPE_WEAPON || obj_type == OBJ_TYPE_ARMOR) {
+        if (complexity > 0 && !unidentified) {
+            value = 100 * item_effective_power(item_obj, pc_obj) / complexity;
+            cnt = intgame_item_tooltip_add(lines, cnt, max,
+                value < 100 ? intgame_flare12_red_font : intgame_flare12_white_font,
+                "Magick power for you %d%%", value);
+        } else if (complexity < 0) {
+            value = item_aptitude_crit_failure_chance(item_obj, pc_obj);
+            if (value != 0) {
+                cnt = intgame_item_tooltip_add(lines, cnt, max,
+                    value > 0 ? intgame_flare12_red_font : intgame_flare12_white_font,
+                    "Critical failures for you %+d%%", value);
+            }
+            if (tech_penalties) {
+                cnt = intgame_item_tooltip_add(lines, cnt, max, intgame_flare12_gray_font,
+                    "Magickal aptitude worsens it (included)");
+            }
         }
     }
 
@@ -8066,7 +8115,7 @@ static void intgame_item_tooltip_add_delta(char* better, char* worse, size_t max
 }
 
 // Builds the comparison lines against `equipped_obj` (same type and slot).
-static int intgame_item_tooltip_compare(int64_t item_obj, int64_t equipped_obj, ItemTooltipLine* lines)
+static int intgame_item_tooltip_compare(int64_t pc_obj, int64_t item_obj, int64_t equipped_obj, ItemTooltipLine* lines)
 {
     char better[MAX_STRING] = "";
     char worse[MAX_STRING] = "";
@@ -8075,7 +8124,7 @@ static int intgame_item_tooltip_compare(int64_t item_obj, int64_t equipped_obj, 
     int delta;
 
     if (obj_field_int32_get(item_obj, OBJ_F_TYPE) == OBJ_TYPE_WEAPON) {
-        delta = intgame_item_tooltip_weapon_damage_x2(item_obj) - intgame_item_tooltip_weapon_damage_x2(equipped_obj);
+        delta = intgame_item_tooltip_weapon_damage_x2(item_obj, pc_obj) - intgame_item_tooltip_weapon_damage_x2(equipped_obj, pc_obj);
         if (delta != 0) {
             snprintf(value, sizeof(value), "%+d%s", delta / 2, (delta % 2) != 0 ? ".5" : "");
             if (delta < 0 && delta / 2 == 0) {
@@ -8084,19 +8133,19 @@ static int intgame_item_tooltip_compare(int64_t item_obj, int64_t equipped_obj, 
             intgame_item_tooltip_add_delta(better, worse, sizeof(better), "Damage", value, delta > 0);
         }
 
-        delta = intgame_item_tooltip_weapon_to_hit(item_obj) - intgame_item_tooltip_weapon_to_hit(equipped_obj);
+        delta = intgame_item_tooltip_weapon_to_hit(item_obj, pc_obj) - intgame_item_tooltip_weapon_to_hit(equipped_obj, pc_obj);
         if (delta != 0) {
             snprintf(value, sizeof(value), "%+d", delta);
             intgame_item_tooltip_add_delta(better, worse, sizeof(better), "To-hit", value, delta > 0);
         }
     } else {
-        delta = intgame_item_tooltip_armor_ac(item_obj) - intgame_item_tooltip_armor_ac(equipped_obj);
+        delta = intgame_item_tooltip_armor_ac(item_obj, pc_obj) - intgame_item_tooltip_armor_ac(equipped_obj, pc_obj);
         if (delta != 0) {
             snprintf(value, sizeof(value), "%+d", delta);
             intgame_item_tooltip_add_delta(better, worse, sizeof(better), "AC", value, delta > 0);
         }
 
-        delta = intgame_item_tooltip_armor_dr(item_obj) - intgame_item_tooltip_armor_dr(equipped_obj);
+        delta = intgame_item_tooltip_armor_dr(item_obj, pc_obj) - intgame_item_tooltip_armor_dr(equipped_obj, pc_obj);
         if (delta != 0) {
             snprintf(value, sizeof(value), "%+d%%", delta);
             intgame_item_tooltip_add_delta(better, worse, sizeof(better), "Damage resistance", value, delta > 0);
@@ -8215,7 +8264,7 @@ void intgame_item_tooltip_show(int64_t pc_obj, int64_t item_obj, int x, int y)
             cnt++;
         } else if (equipped_obj != OBJ_HANDLE_NULL
             && obj_field_int32_get(equipped_obj, OBJ_F_TYPE) == obj_type) {
-            cnt += intgame_item_tooltip_compare(item_obj, equipped_obj, &(lines[cnt]));
+            cnt += intgame_item_tooltip_compare(pc_obj, item_obj, equipped_obj, &(lines[cnt]));
         } else if (location != -1) {
             SDL_strlcpy(lines[cnt].text, "Nothing equipped in this slot", sizeof(lines[cnt].text));
             lines[cnt].font = intgame_flare12_gray_font;

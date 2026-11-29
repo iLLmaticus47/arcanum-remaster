@@ -1065,7 +1065,13 @@ static void effect_describe_change(char* buffer, size_t maxlen, const char* name
     SDL_strlcat(buffer, part, maxlen);
 }
 
-void effect_describe(int effect, char* buffer, size_t maxlen)
+// Repeated additions add up (scripts add some effects several times).
+static int effect_describe_times(int op, int param, int times)
+{
+    return (op == EFFECT_OPERATOR_ADD || op == EFFECT_OPERATOR_PERCENT) ? param * times : param;
+}
+
+void effect_describe(int effect, int times, char* buffer, size_t maxlen)
 {
     static const char* resistance_names[RESISTANCE_TYPE_COUNT] = {
         "Damage resistance",
@@ -1098,42 +1104,42 @@ void effect_describe(int effect, char* buffer, size_t maxlen)
         int stat = effect_stat_effects[effect].ids[index];
         if (stat >= 0 && stat < STAT_COUNT) {
             SDL_strlcpy(name, stat_name(stat), sizeof(name));
-            effect_describe_change(buffer, maxlen, name, effect_stat_effects[effect].operators[index], effect_stat_effects[effect].params[index]);
+            effect_describe_change(buffer, maxlen, name, effect_stat_effects[effect].operators[index], effect_describe_times(effect_stat_effects[effect].operators[index], effect_stat_effects[effect].params[index], times));
         }
     }
 
     for (index = 0; index < effect_resistance_effects[effect].count; index++) {
         int resistance = effect_resistance_effects[effect].ids[index];
         if (resistance >= 0 && resistance < RESISTANCE_TYPE_COUNT) {
-            effect_describe_change(buffer, maxlen, resistance_names[resistance], effect_resistance_effects[effect].operators[index], effect_resistance_effects[effect].params[index]);
+            effect_describe_change(buffer, maxlen, resistance_names[resistance], effect_resistance_effects[effect].operators[index], effect_describe_times(effect_resistance_effects[effect].operators[index], effect_resistance_effects[effect].params[index], times));
         }
     }
 
     for (index = 0; index < effect_basic_skill_effects[effect].count; index++) {
         int skill = effect_basic_skill_effects[effect].ids[index];
         if (skill >= 0 && skill < BASIC_SKILL_COUNT) {
-            effect_describe_change(buffer, maxlen, basic_skill_name(skill), effect_basic_skill_effects[effect].operators[index], effect_basic_skill_effects[effect].params[index]);
+            effect_describe_change(buffer, maxlen, basic_skill_name(skill), effect_basic_skill_effects[effect].operators[index], effect_describe_times(effect_basic_skill_effects[effect].operators[index], effect_basic_skill_effects[effect].params[index], times));
         }
     }
 
     for (index = 0; index < effect_tech_skill_effects[effect].count; index++) {
         int skill = effect_tech_skill_effects[effect].ids[index];
         if (skill >= 0 && skill < TECH_SKILL_COUNT) {
-            effect_describe_change(buffer, maxlen, tech_skill_name(skill), effect_tech_skill_effects[effect].operators[index], effect_tech_skill_effects[effect].params[index]);
+            effect_describe_change(buffer, maxlen, tech_skill_name(skill), effect_tech_skill_effects[effect].operators[index], effect_describe_times(effect_tech_skill_effects[effect].operators[index], effect_tech_skill_effects[effect].params[index], times));
         }
     }
 
     for (index = 0; index < effect_tech_effects[effect].count; index++) {
         int tech = effect_tech_effects[effect].ids[index];
         if (tech >= 0 && tech < TECH_COUNT) {
-            effect_describe_change(buffer, maxlen, tech_discipline_name_get(tech), effect_tech_effects[effect].operators[index], effect_tech_effects[effect].params[index]);
+            effect_describe_change(buffer, maxlen, tech_discipline_name_get(tech), effect_tech_effects[effect].operators[index], effect_describe_times(effect_tech_effects[effect].operators[index], effect_tech_effects[effect].params[index], times));
         }
     }
 
     for (index = 0; index < effect_special_effects[effect].count; index++) {
         int special = effect_special_effects[effect].ids[index];
         if (special >= 0 && special < EFFECT_SPECIAL_COUNT) {
-            effect_describe_change(buffer, maxlen, special_names[special], effect_special_effects[effect].operators[index], effect_special_effects[effect].params[index]);
+            effect_describe_change(buffer, maxlen, special_names[special], effect_special_effects[effect].operators[index], effect_describe_times(effect_special_effects[effect].operators[index], effect_special_effects[effect].params[index], times));
         }
     }
 }
