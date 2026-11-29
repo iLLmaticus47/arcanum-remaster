@@ -1297,6 +1297,14 @@ bool tig_video_window_create(TigInitInfo* init_info)
         return false;
     }
 
+    // REMASTER: The game image is usually stretched by a non-integer factor
+    // (e.g. 1280x720 on a 1920x1080 screen is 1.5x). The default linear filter
+    // blurs the small bitmap fonts; pixel-art scaling keeps pixels sharp while
+    // smoothing only their edges, so text stays crisp at any factor.
+    if (!SDL_SetTextureScaleMode(texture, SDL_SCALEMODE_PIXELART)) {
+        SDL_SetTextureScaleMode(texture, SDL_SCALEMODE_LINEAR);
+    }
+
     SDL_PropertiesID texture_props = SDL_GetTextureProperties(texture);
     SDL_PixelFormat format = (SDL_PixelFormat)SDL_GetNumberProperty(texture_props, SDL_PROP_TEXTURE_FORMAT_NUMBER, 0);
 

@@ -1788,17 +1788,34 @@ int tig_window_move(tig_window_handle_t window_handle, int x, int y)
     int window_index;
     TigWindow* win;
 
+    int dx;
+    int dy;
+    int index;
+
     window_index = tig_window_handle_to_index(window_handle);
     win = &(windows[window_index]);
 
-    if ((win->flags & TIG_WINDOW_HIDDEN) != 0) {
+    // REMASTER: Redraw the old and new area when the window is visible (the
+    // check was inverted, so a visible window left a stale copy behind), and
+    // move the window's buttons with it. Button rects are in screen
+    // coordinates; leaving them behind made them paint into the window at the
+    // wrong offset, which showed up as duplicated buttons on the bottom bar
+    // after the main menu had moved it.
+    if ((win->flags & TIG_WINDOW_HIDDEN) == 0) {
         tig_window_invalidate_rect(&(win->frame));
     }
+
+    dx = x - win->frame.x;
+    dy = y - win->frame.y;
 
     win->frame.x = x;
     win->frame.y = y;
 
-    if ((win->flags & TIG_WINDOW_HIDDEN) != 0) {
+    for (index = 0; index < win->num_buttons; index++) {
+        tig_button_offset(win->buttons[index], dx, dy);
+    }
+
+    if ((win->flags & TIG_WINDOW_HIDDEN) == 0) {
         tig_window_invalidate_rect(&(win->frame));
     }
 

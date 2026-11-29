@@ -286,6 +286,21 @@ int tig_button_refresh_rect(tig_window_handle_t window_handle, TigRect* rect)
     return TIG_OK;
 }
 
+// REMASTER: Shifts a button's screen rect. Button rects are stored in screen
+// coordinates, so a button has to be moved together with its window.
+void tig_button_offset(tig_button_handle_t button_handle, int dx, int dy)
+{
+    int button_index;
+
+    if (button_handle == TIG_BUTTON_HANDLE_INVALID) {
+        return;
+    }
+
+    button_index = tig_button_handle_to_index(button_handle);
+    buttons[button_index].rect.x += dx;
+    buttons[button_index].rect.y += dy;
+}
+
 // 0x537FA0
 int tig_button_free_index(void)
 {
