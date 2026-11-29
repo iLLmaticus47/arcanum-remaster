@@ -18,6 +18,7 @@ param(
     [string[]] $Clicks = @(),        # left clicks "x,y" in window client pixels, sent only to the game window
     [string[]] $Wheel = @(),         # mouse wheel "x,y,notches" after the keys (negative = down), sent only to the game window
     [string[]] $ClicksAfter = @(),   # left clicks "x,y" after the keys and the wheel
+    [switch] $PostKeys,              # post keys to the game window instead of typing them (works in the background)
     [int] $ClickWaitMs = 3000,
     [int] $LoadWaitSec = 12,
     [int] $KeyWaitMs = 1500,
@@ -57,7 +58,7 @@ try {
     if ($p.MainWindowHandle -eq 0) { throw "Game window did not appear" }
     $h = $p.MainWindowHandle
     Start-Sleep -Seconds $LoadWaitSec
-    [ArcWin]::SetForegroundWindow($h) | Out-Null
+    if (-not $PostKeys) { [ArcWin]::SetForegroundWindow($h) | Out-Null }
     Start-Sleep -Milliseconds 500
 
     # Mouse clicks are posted to the game window itself, so they can never reach another program.
@@ -72,18 +73,26 @@ try {
         Start-Sleep -Milliseconds $ClickWaitMs
     }
 
-    # Key presses go to whatever window is in front, so only send them to the game.
-    if ($Keys.Count -gt 0 -and [ArcWin]::GetForegroundWindow() -ne $h) {
-        throw "Game window is not in front; not sending keys (they would go to another program)."
+    # Key presses: with -PostKeys they are posted to the game window itself
+    # (works in the background); otherwise they are typed, which goes to
+    # whatever window is in front, so only when the game is in front.
+    if (-not $PostKeys -and $Keys.Count -gt 0 -and [ArcWin]::GetForegroundWindow() -ne $h) {
+        throw "Game window is not in front; not sending keys (they would go to another program). Use -PostKeys."
     }
 
     foreach ($k in $Keys) {
-        if ([ArcWin]::GetForegroundWindow() -ne $h) { throw "Game window lost focus; stopped sending keys." }
         $code = if ($vk.ContainsKey($k.ToUpper())) { $vk[$k.ToUpper()] } else { [int][char]$k.ToUpper() }
-        $scan = [byte][ArcWin]::MapVirtualKey($code, 0)
-        [ArcWin]::keybd_event([byte]$code, $scan, 0, [UIntPtr]::Zero)
-        Start-Sleep -Milliseconds 80
-        [ArcWin]::keybd_event([byte]$code, $scan, 2, [UIntPtr]::Zero)
+        $scan = [ArcWin]::MapVirtualKey($code, 0)
+        if ($PostKeys) {
+            [ArcWin]::PostMessage($h, 0x0100, [IntPtr]$code, [IntPtr](1 -bor ($scan -shl 16))) | Out-Null                       # WM_KEYDOWN
+            Start-Sleep -Milliseconds 80
+            [ArcWin]::PostMessage($h, 0x0101, [IntPtr]$code, [IntPtr]([int](1 -bor ($scan -shl 16) -bor 0x40000000) -bor [int]0xC0000000)) | Out-Null   # WM_KEYUP
+        } else {
+            if ([ArcWin]::GetForegroundWindow() -ne $h) { throw "Game window lost focus; stopped sending keys." }
+            [ArcWin]::keybd_event([byte]$code, [byte]$scan, 0, [UIntPtr]::Zero)
+            Start-Sleep -Milliseconds 80
+            [ArcWin]::keybd_event([byte]$code, [byte]$scan, 2, [UIntPtr]::Zero)
+        }
         Start-Sleep -Milliseconds $KeyWaitMs
     }
 

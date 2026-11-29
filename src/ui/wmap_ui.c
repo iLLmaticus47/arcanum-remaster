@@ -4704,6 +4704,54 @@ static TigVideoBuffer** wmap_town_small_tiles;
 static int wmap_town_small_tiles_count;
 static int wmap_town_small_tiles_zoom;
 
+// Fog of war of each tile (`townmap_tile_blit_info` looks files up in the
+// archives, far too slow for hundreds of tiles per redraw). Kept while the map
+// is open: the explored area does not change until the player moves.
+typedef struct WmapTownTileFog {
+    uint8_t state; // 0 = not computed, 1 = hidden, 2 = drawn
+    unsigned int flags;
+    tig_color_t lerp_colors[4];
+} WmapTownTileFog;
+
+static WmapTownTileFog* wmap_town_tile_fog;
+static int wmap_town_tile_fog_count;
+
+static bool wmap_town_tile_fog_get(int idx, TigVideoBufferBlitInfo* vb_blit_info)
+{
+    WmapTownTileFog* fog;
+    int num_tiles = wmap_ui_mode_info[WMAP_UI_MODE_TOWN].num_tiles;
+
+    if (wmap_town_tile_fog == NULL || wmap_town_tile_fog_count != num_tiles) {
+        if (wmap_town_tile_fog != NULL) {
+            FREE(wmap_town_tile_fog);
+        }
+        wmap_town_tile_fog = (WmapTownTileFog*)CALLOC(sizeof(*wmap_town_tile_fog), num_tiles);
+        wmap_town_tile_fog_count = num_tiles;
+    }
+
+    fog = &(wmap_town_tile_fog[idx]);
+    if (fog->state == 0) {
+        TigVideoBufferBlitInfo info;
+
+        SDL_zero(info);
+        if (townmap_tile_blit_info(wmap_ui_townmap, idx, &info)) {
+            fog->state = 2;
+            fog->flags = info.flags;
+            SDL_memcpy(fog->lerp_colors, info.lerp_colors, sizeof(fog->lerp_colors));
+        } else {
+            fog->state = 1;
+        }
+    }
+
+    if (fog->state != 2) {
+        return false;
+    }
+
+    vb_blit_info->flags = fog->flags;
+    SDL_memcpy(vb_blit_info->lerp_colors, fog->lerp_colors, sizeof(fog->lerp_colors));
+    return true;
+}
+
 static int wmap_floor_div(int value, int divisor)
 {
     return value >= 0 ? value / divisor : -((-value + divisor - 1) / divisor);
@@ -4764,6 +4812,12 @@ void wmap_town_small_tiles_free(void)
 
     wmap_town_small_tiles_count = 0;
     wmap_town_small_tiles_zoom = 0;
+
+    if (wmap_town_tile_fog != NULL) {
+        FREE(wmap_town_tile_fog);
+        wmap_town_tile_fog = NULL;
+    }
+    wmap_town_tile_fog_count = 0;
 }
 
 // Changes the zoom of the town map, keeping the same spot in the middle.
@@ -4943,7 +4997,7 @@ void wmap_town_refresh_zoomed(TigRect* bounds, TigRect* dirty_rect, TigVideoBuff
             int height;
 
             // Skip unknown tiles cheaply (they would be filled black).
-            if (!waitable && !townmap_tile_blit_info(wmap_ui_townmap, idx, vb_blit_info)) {
+            if (!waitable && !wmap_town_tile_fog_get(idx, vb_blit_info)) {
                 continue;
             }
 
@@ -4970,7 +5024,7 @@ void wmap_town_refresh_zoomed(TigRect* bounds, TigRect* dirty_rect, TigVideoBuff
                 vb_blit_info->flags = 0;
             } else {
                 // Same fog of war as at full size, over the reduced tile.
-                townmap_tile_blit_info(wmap_ui_townmap, idx, vb_blit_info);
+                wmap_town_tile_fog_get(idx, vb_blit_info);
                 lerp_rect.x = 0;
                 lerp_rect.y = 0;
                 lerp_rect.width = width;

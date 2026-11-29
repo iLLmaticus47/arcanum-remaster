@@ -64,6 +64,7 @@ static bool highlight_toggled;
 // REMASTER: Developer switch `-autoshot:<seconds>`: saves the final rendered
 // picture to autoshot.bmp once that many seconds of play have passed.
 static int autoshot_seconds;
+static int autoshot_count;
 
 // REMASTER: Save roundtrip test mode state (see `-roundtrip:` in `main`).
 static const char* roundtrip_arg;
@@ -148,6 +149,11 @@ int main(int argc, char** argv)
     pch = strstr(lpCmdLine, "-autoshot:");
     if (pch != NULL) {
         autoshot_seconds = atoi(pch + 10);
+    }
+
+    pch = strstr(lpCmdLine, "-autoshotcount:");
+    if (pch != NULL) {
+        autoshot_count = atoi(pch + 15);
     }
 
     if (strstr(lpCmdLine, "-fps") != NULL) {
@@ -543,8 +549,24 @@ void main_loop(void)
             if (autoshot_start == 0) {
                 autoshot_start = autoshot_now;
             } else if (tig_timer_between(autoshot_start, autoshot_now) >= autoshot_seconds * 1000) {
-                tig_video_capture_request("autoshot.bmp");
-                autoshot_seconds = 0;
+                // `-autoshotcount:<n>` takes n pictures 250 ms apart
+                // (autoshot_0.bmp ...).
+                static int autoshot_taken;
+                static tig_timestamp_t autoshot_last;
+
+                if (autoshot_count <= 1) {
+                    tig_video_capture_request("autoshot.bmp");
+                    autoshot_seconds = 0;
+                } else if (autoshot_taken == 0 || tig_timer_between(autoshot_last, autoshot_now) >= 250) {
+                    char autoshot_path[32];
+
+                    snprintf(autoshot_path, sizeof(autoshot_path), "autoshot_%d.bmp", autoshot_taken);
+                    tig_video_capture_request(autoshot_path);
+                    autoshot_last = autoshot_now;
+                    if (++autoshot_taken >= autoshot_count) {
+                        autoshot_seconds = 0;
+                    }
+                }
             }
         }
 
