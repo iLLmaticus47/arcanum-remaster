@@ -1451,7 +1451,7 @@ int tig_window_text_write(tig_window_handle_t window_handle, const char* str, Ti
     // REMASTER: HD text is drawn straight into the HD buffer; other text is
     // mirrored by enlarging the written area.
     if (win->hd_buffer != NULL && !win->hd_legacy && tig_font_hd_supported()) {
-        tig_font_hd_begin(win->video_buffer, win->hd_buffer, tig_window_hd_scale);
+        tig_font_hd_begin(win->video_buffer, win->hd_buffer, (float)tig_window_hd_scale);
         rc = tig_font_write(win->video_buffer, str, rect, &dirty_rect);
         tig_font_hd_end();
     } else {

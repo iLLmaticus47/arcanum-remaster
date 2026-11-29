@@ -25,6 +25,9 @@ typedef struct RemasterConfig {
     // Strength of the contrast-adaptive sharpening applied to the world after
     // stretching (0 = off, 1 = strongest).
     float sharpen;
+
+    // How many times larger the dialogue options are drawn (1 = original).
+    float text_scale;
 } RemasterConfig;
 
 void remaster_config_load(void);

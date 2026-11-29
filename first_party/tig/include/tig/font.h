@@ -45,7 +45,7 @@ int tig_font_write(TigVideoBuffer* video_buffer, const char* str, const TigRect*
 // REMASTER: HD text. Between begin and end, `tig_font_write` into `src` also
 // draws every glyph into `dst` (an HD mirror `scale` times larger).
 bool tig_font_hd_supported(void);
-void tig_font_hd_begin(TigVideoBuffer* src, TigVideoBuffer* dst, int scale);
+void tig_font_hd_begin(TigVideoBuffer* src, TigVideoBuffer* dst, float scale);
 void tig_font_hd_end(void);
 
 #ifdef __cplusplus

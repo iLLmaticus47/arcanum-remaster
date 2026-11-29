@@ -2,6 +2,7 @@
 
 #include "game/gamelib.h"
 #include "game/object.h"
+#include "game/remaster_config.h"
 
 /**
  * The maximum number of text bubbles that can be active simultaneously.
@@ -86,6 +87,20 @@ static uint8_t tb_colors[TB_TYPE_COUNT][3] = {
  * 0x5B8EB0
  */
 static TigRect tb_content_rect = { 0, 0, TEXT_BUBBLE_WIDTH, TEXT_BUBBLE_HEIGHT };
+
+// REMASTER: Speech text scale (remaster.ini `TextScale`, shared with dialogue
+// options). Text is laid out as before in each bubble's buffer and drawn
+// `tb_scale` times larger (sharply) into `tb_big_buffers`, which is shown.
+static float tb_scale = 1.0f;
+static TigVideoBuffer* tb_big_buffers[MAX_TEXT_BUBBLES];
+
+static int tb_scaled(int value)
+{
+    return (int)SDL_floorf((float)value * tb_scale + 0.5f);
+}
+
+// The buffer shown on screen for bubble `tb`.
+static TigVideoBuffer* tb_shown_buffer(TextBubble* tb);
 
 /**
  * Table defining preferred text bubble positions for nine screen cells. Each
@@ -226,6 +241,20 @@ bool tb_init(GameInitInfo* init_info)
         }
     }
 
+    // REMASTER: Enlarged speech text.
+    tb_scale = SDL_clamp(remaster_config_get()->text_scale, 1.0f, 3.0f);
+    if (tb_scale > 1.0f) {
+        TigVideoBufferCreateInfo big_create_info = vb_create_info;
+
+        big_create_info.width = tb_scaled(TEXT_BUBBLE_WIDTH);
+        big_create_info.height = tb_scaled(TEXT_BUBBLE_HEIGHT);
+        for (idx = 0; idx < MAX_TEXT_BUBBLES; idx++) {
+            if (tig_video_buffer_create(&big_create_info, &(tb_big_buffers[idx])) != TIG_OK) {
+                tb_big_buffers[idx] = NULL;
+            }
+        }
+    }
+
     // Set up font creation parameters.
     font.flags = TIG_FONT_NO_ALPHA_BLEND | TIG_FONT_CENTERED | TIG_FONT_SHADOW;
     tig_art_interface_id_create(229, 0, 0, 0, &(font.art_id));
@@ -273,6 +302,10 @@ void tb_exit(void)
     // Destroy video buffers for each text bubble.
     for (idx = 0; idx < MAX_TEXT_BUBBLES; idx++) {
         tig_video_buffer_destroy(tb_text_bubbles[idx].video_buffer);
+        if (tb_big_buffers[idx] != NULL) {
+            tig_video_buffer_destroy(tb_big_buffers[idx]);
+            tb_big_buffers[idx] = NULL;
+        }
     }
 
     tb_iso_window_handle = TIG_WINDOW_HANDLE_INVALID;
@@ -390,13 +423,24 @@ void tb_draw(GameDrawInfo* draw_info)
                     // onto the window.
                     tig_window_copy_from_vbuffer(tb_iso_window_handle,
                         &dst_rect,
-                        tb_text_bubbles[idx].video_buffer,
+                        tb_shown_buffer(&(tb_text_bubbles[idx])), // REMASTER
                         &src_rect);
                 }
                 node = node->next;
             }
         }
     }
+}
+
+TigVideoBuffer* tb_shown_buffer(TextBubble* tb)
+{
+    int idx = (int)(tb - tb_text_bubbles);
+
+    if (tb_scale > 1.0f && idx >= 0 && idx < MAX_TEXT_BUBBLES && tb_big_buffers[idx] != NULL) {
+        return tb_big_buffers[idx];
+    }
+
+    return tb->video_buffer;
 }
 
 /**
@@ -419,9 +463,31 @@ void tb_add(int64_t obj, int type, const char* str)
     tig_video_buffer_fill(tb->video_buffer, &tb_content_rect, tb_background_color);
 
     // Render text to the video buffer.
+    // REMASTER: ...and enlarged into the buffer shown on screen.
+    if (tb_shown_buffer(tb) != tb->video_buffer) {
+        TigRect big_rect;
+
+        big_rect.x = 0;
+        big_rect.y = 0;
+        big_rect.width = tb_scaled(TEXT_BUBBLE_WIDTH);
+        big_rect.height = tb_scaled(TEXT_BUBBLE_HEIGHT);
+        tig_video_buffer_fill(tb_shown_buffer(tb), &big_rect, tb_background_color);
+        tig_font_hd_begin(tb->video_buffer, tb_shown_buffer(tb), tb_scale);
+    }
+
     tig_font_push(tb_fonts[type]);
     tig_font_write(tb->video_buffer, str, &tb_content_rect, &dirty_rect);
     tig_font_pop();
+
+    if (tb_shown_buffer(tb) != tb->video_buffer) {
+        tig_font_hd_end();
+
+        // The shown text occupies the enlarged area.
+        dirty_rect.width = tb_scaled(dirty_rect.x + dirty_rect.width) - tb_scaled(dirty_rect.x);
+        dirty_rect.height = tb_scaled(dirty_rect.y + dirty_rect.height) - tb_scaled(dirty_rect.y);
+        dirty_rect.x = tb_scaled(dirty_rect.x);
+        dirty_rect.y = tb_scaled(dirty_rect.y);
+    }
 
     // Set up the text bubble properties.
     tb->timestamp = gamelib_ping_time;

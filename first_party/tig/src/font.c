@@ -38,13 +38,18 @@ typedef struct TigFontHdGlyph {
     bool valid;
     int width;
     int height;
+    float scale;
+    int hd_width;
+    int hd_height;
     uint8_t* coverage; // main pass (alpha from the palette)
     uint8_t* silhouette; // shadow pass (every non-transparent pixel)
+    uint8_t* solid; // coverage without half-transparent pixels
+    uint8_t* solid_shadow; // silhouette without half-transparent pixels
 } TigFontHdGlyph;
 
 static TigVideoBuffer* tig_font_hd_src;
 static TigVideoBuffer* tig_font_hd_dst;
-static int tig_font_hd_scale;
+static float tig_font_hd_scale;
 static TigVideoBuffer* tig_font_hd_scratch;
 static TigFontHdGlyph tig_font_hd_cache[TIG_FONT_HD_CACHE_SIZE];
 
@@ -56,10 +61,10 @@ static float tig_font_hd_cubic(float p0, float p1, float p2, float p3, float t)
 // Enlarges a `width` x `height` coverage map (0..1) by `scale` into 8-bit
 // alpha: Catmull-Rom resampling followed by a smoothstep that restores crisp,
 // one-pixel anti-aliased edges.
-static uint8_t* tig_font_hd_enlarge(const float* src, int width, int height, int scale)
+static uint8_t* tig_font_hd_enlarge(const float* src, int width, int height, float scale)
 {
-    int dst_width = width * scale;
-    int dst_height = height * scale;
+    int dst_width = (int)SDL_ceilf((float)width * scale);
+    int dst_height = (int)SDL_ceilf((float)height * scale);
     uint8_t* dst = (uint8_t*)MALLOC(dst_width * dst_height);
     int x;
     int y;
@@ -67,12 +72,12 @@ static uint8_t* tig_font_hd_enlarge(const float* src, int width, int height, int
 #define TIG_FONT_HD_AT(px, py) (((px) < 0 || (py) < 0 || (px) >= width || (py) >= height) ? 0.0f : src[(py) * width + (px)])
 
     for (y = 0; y < dst_height; y++) {
-        float sy = ((float)y + 0.5f) / (float)scale - 0.5f;
+        float sy = ((float)y + 0.5f) / scale - 0.5f;
         int iy = (int)SDL_floorf(sy);
         float ty = sy - (float)iy;
 
         for (x = 0; x < dst_width; x++) {
-            float sx = ((float)x + 0.5f) / (float)scale - 0.5f;
+            float sx = ((float)x + 0.5f) / scale - 0.5f;
             int ix = (int)SDL_floorf(sx);
             float tx = sx - (float)ix;
             float rows[4];
@@ -160,7 +165,9 @@ static bool tig_font_hd_capture(tig_art_id_t glyph_art_id, int width, int height
 
 static TigFontHdGlyph* tig_font_hd_glyph_get(tig_art_id_t glyph_art_id, int width, int height)
 {
-    unsigned int index = (glyph_art_id * 2654435761u) % TIG_FONT_HD_CACHE_SIZE;
+    // Cached per glyph and scale (HD interface text and enlarged dialogue text
+    // use different scales).
+    unsigned int index = ((glyph_art_id ^ (unsigned int)(tig_font_hd_scale * 16.0f)) * 2654435761u) % TIG_FONT_HD_CACHE_SIZE;
     unsigned int probe;
     TigFontHdGlyph* glyph = NULL;
     float* map;
@@ -171,7 +178,7 @@ static TigFontHdGlyph* tig_font_hd_glyph_get(tig_art_id_t glyph_art_id, int widt
             glyph = entry;
             break;
         }
-        if (entry->art_id == glyph_art_id) {
+        if (entry->art_id == glyph_art_id && entry->scale == tig_font_hd_scale) {
             return entry->valid ? entry : NULL;
         }
     }
@@ -185,6 +192,9 @@ static TigFontHdGlyph* tig_font_hd_glyph_get(tig_art_id_t glyph_art_id, int widt
     glyph->art_id = glyph_art_id;
     glyph->width = width;
     glyph->height = height;
+    glyph->scale = tig_font_hd_scale;
+    glyph->hd_width = (int)SDL_ceilf((float)width * tig_font_hd_scale);
+    glyph->hd_height = (int)SDL_ceilf((float)height * tig_font_hd_scale);
 
     if (width <= 0 || height <= 0
         || width > TIG_FONT_HD_SCRATCH_SIZE
@@ -213,6 +223,22 @@ static TigFontHdGlyph* tig_font_hd_glyph_get(tig_art_id_t glyph_art_id, int widt
 
         if (tig_font_hd_capture(glyph_art_id, width, height, TIG_ART_BLT_BLEND_COLOR_CONST, tig_color_make(255, 0, 255), true, map)) {
             glyph->silhouette = tig_font_hd_enlarge(map, width, height, tig_font_hd_scale);
+
+            // Hard-edged version for fonts drawn without alpha blending (over
+            // a color key, where half-transparent pixels would show a fringe).
+            // The letter follows its coverage (the silhouette includes the
+            // faint edge pixels, which would make it bold); the shadow
+            // follows the silhouette.
+            glyph->solid = (uint8_t*)MALLOC(glyph->hd_width * glyph->hd_height);
+            glyph->solid_shadow = (uint8_t*)MALLOC(glyph->hd_width * glyph->hd_height);
+            {
+                int pixel;
+                for (pixel = 0; pixel < glyph->hd_width * glyph->hd_height; pixel++) {
+                    glyph->solid[pixel] = glyph->coverage[pixel] >= 128 ? 255 : 0;
+                    glyph->solid_shadow[pixel] = glyph->silhouette[pixel] >= 128 ? 255 : 0;
+                }
+            }
+
             glyph->valid = true;
         } else {
             FREE(glyph->coverage);
@@ -230,15 +256,16 @@ static TigFontHdGlyph* tig_font_hd_glyph_get(tig_art_id_t glyph_art_id, int widt
 static void tig_font_hd_glyph_draw(tig_art_id_t glyph_art_id, int x, int y, int width, int height, tig_color_t color, bool shadow)
 {
     TigFontHdGlyph* glyph = tig_font_hd_glyph_get(glyph_art_id, width, height);
-    int scale = tig_font_hd_scale;
+    float scale = tig_font_hd_scale;
+    bool solid = (tig_font_stack[tig_font_stack_index]->flags & TIG_FONT_NO_ALPHA_BLEND) != 0;
 
     if (glyph != NULL) {
         tig_video_buffer_blend_mask(tig_font_hd_dst,
-            x * scale,
-            y * scale,
-            shadow ? glyph->silhouette : glyph->coverage,
-            width * scale,
-            height * scale,
+            (int)SDL_floorf((float)x * scale + 0.5f),
+            (int)SDL_floorf((float)y * scale + 0.5f),
+            solid ? (shadow ? glyph->solid_shadow : glyph->solid) : (shadow ? glyph->silhouette : glyph->coverage),
+            glyph->hd_width,
+            glyph->hd_height,
             color);
     } else {
         TigVideoBufferData data;
@@ -257,10 +284,10 @@ static void tig_font_hd_glyph_draw(tig_art_id_t glyph_art_id, int x, int y, int 
             return;
         }
 
-        dst_rect.x = src_rect.x * scale;
-        dst_rect.y = src_rect.y * scale;
-        dst_rect.width = src_rect.width * scale;
-        dst_rect.height = src_rect.height * scale;
+        dst_rect.x = (int)SDL_floorf((float)src_rect.x * scale + 0.5f);
+        dst_rect.y = (int)SDL_floorf((float)src_rect.y * scale + 0.5f);
+        dst_rect.width = (int)SDL_ceilf((float)src_rect.width * scale);
+        dst_rect.height = (int)SDL_ceilf((float)src_rect.height * scale);
         tig_video_buffer_copy_scaled(tig_font_hd_src, &src_rect, tig_font_hd_dst, &dst_rect);
     }
 }
@@ -273,10 +300,10 @@ static void tig_font_hd_fill(TigRect* rect, tig_color_t color)
         return;
     }
 
-    hd_rect.x = rect->x * tig_font_hd_scale;
-    hd_rect.y = rect->y * tig_font_hd_scale;
-    hd_rect.width = rect->width * tig_font_hd_scale;
-    hd_rect.height = rect->height * tig_font_hd_scale;
+    hd_rect.x = (int)SDL_floorf((float)rect->x * tig_font_hd_scale + 0.5f);
+    hd_rect.y = (int)SDL_floorf((float)rect->y * tig_font_hd_scale + 0.5f);
+    hd_rect.width = (int)SDL_ceilf((float)rect->width * tig_font_hd_scale);
+    hd_rect.height = (int)SDL_ceilf((float)rect->height * tig_font_hd_scale);
     tig_video_buffer_fill(tig_font_hd_dst, &hd_rect, color);
 }
 
@@ -294,24 +321,10 @@ bool tig_font_hd_supported(void)
     return (flags & (TIG_FONT_SCALE | TIG_FONT_BLEND_ADD | TIG_FONT_NO_ALPHA_BLEND)) == 0;
 }
 
-void tig_font_hd_begin(TigVideoBuffer* src, TigVideoBuffer* dst, int scale)
+void tig_font_hd_begin(TigVideoBuffer* src, TigVideoBuffer* dst, float scale)
 {
-    if (scale != tig_font_hd_scale) {
-        int index;
-
-        // Cached glyphs were enlarged for another scale.
-        for (index = 0; index < TIG_FONT_HD_CACHE_SIZE; index++) {
-            if (tig_font_hd_cache[index].coverage != NULL) {
-                FREE(tig_font_hd_cache[index].coverage);
-            }
-            if (tig_font_hd_cache[index].silhouette != NULL) {
-                FREE(tig_font_hd_cache[index].silhouette);
-            }
-            memset(&(tig_font_hd_cache[index]), 0, sizeof(tig_font_hd_cache[index]));
-        }
-        tig_font_hd_scale = scale;
-    }
-
+    // Glyphs are cached per scale (see `tig_font_hd_glyph_get`).
+    tig_font_hd_scale = scale;
     tig_font_hd_src = src;
     tig_font_hd_dst = dst;
 }

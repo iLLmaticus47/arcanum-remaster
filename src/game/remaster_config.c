@@ -24,6 +24,7 @@ void remaster_config_load(void)
     remaster_config.filter = 1;
     remaster_config.ui_hd = false;
     remaster_config.sharpen = 0.6f;
+    remaster_config.text_scale = 1.5f;
 
     stream = fopen(REMASTER_CONFIG_PATH, "rt");
     if (stream == NULL) {
@@ -71,7 +72,14 @@ void remaster_config_parse_line(char* line)
             remaster_config.ui_hd = true;
         } else if (SDL_strcasecmp(value, "off") == 0 || SDL_strcmp(value, "0") == 0) {
             remaster_config.ui_hd = false;
-    remaster_config.sharpen = 0.6f;
+        }
+        return;
+    }
+
+    if (SDL_strcasecmp(key, "TextScale") == 0) {
+        number = strtof(value, &end);
+        if (end != value && number >= 1.0f && number <= 3.0f) {
+            remaster_config.text_scale = number;
         }
         return;
     }
@@ -157,7 +165,11 @@ void remaster_config_write_default(void)
           "\n"
           "; UiHD: draw the interface at twice its size internally (sharp text, and\n"
           "; HD interface art if you built it). on / off\n"
-          "UiHD = off\n",
+          "UiHD = off\n"
+          "\n"
+          "; TextScale: how many times larger the dialogue options are drawn\n"
+          "; (1 = original size, up to 3). Default 1.5.\n"
+          "TextScale = 1.5\n",
         stream);
 
     fclose(stream);

@@ -1,5 +1,7 @@
 #include "game/tc.h"
 
+#include "game/remaster_config.h"
+
 /**
  * The number of lines in the text conversation.
  */
@@ -17,6 +19,20 @@
 
 static void tc_render_internal(TigRectListNode* node);
 static int tc_ui_height_to_world(int height);
+
+// REMASTER: Dialogue text scale (remaster.ini `TextScale`). The options are
+// laid out as before in `tc_scratch_video_buffer`, with every glyph also drawn
+// `tc_scale` times larger (sharply, see `tig_font_hd_begin`) into
+// `tc_text_video_buffer`, which is what appears on screen. `tc_content_rect`
+// and `tc_backdrop_video_buffer` are in that larger size.
+static float tc_scale = 1.0f;
+static TigVideoBuffer* tc_text_video_buffer;
+static TigRect tc_text_rect;
+
+static int tc_scaled(int value)
+{
+    return (int)SDL_floorf((float)value * tc_scale + 0.5f);
+}
 
 /**
  * Used to track index of the currently highlighted option.
@@ -167,11 +183,20 @@ bool tc_init(GameInitInfo* init_info)
 
     tc_iso_window_rect = window_data.rect;
 
+    // REMASTER: Enlarged dialogue text.
+    tc_scale = SDL_clamp(remaster_config_get()->text_scale, 1.0f, 3.0f);
+
     // Set up the intermediate video buffers' rect.
+    // REMASTER: Laid out narrower so the enlarged box still fits the window.
     tc_intermediate_video_buffer_rect.x = 0;
     tc_intermediate_video_buffer_rect.y = 0;
-    tc_intermediate_video_buffer_rect.width = window_data.rect.width;
+    tc_intermediate_video_buffer_rect.width = (int)((float)window_data.rect.width / tc_scale);
     tc_intermediate_video_buffer_rect.height = 100;
+
+    tc_text_rect.x = 0;
+    tc_text_rect.y = 0;
+    tc_text_rect.width = tc_scaled(tc_intermediate_video_buffer_rect.width);
+    tc_text_rect.height = tc_scaled(tc_intermediate_video_buffer_rect.height);
 
     // Create the scratch video buffer for rendering text (color keyed for
     // transparency).
@@ -184,12 +209,28 @@ bool tc_init(GameInitInfo* init_info)
         return false;
     }
 
+    // REMASTER: The enlarged text shown on screen (the layout buffer itself
+    // when not enlarged).
+    if (tc_scale > 1.0f) {
+        vb_create_info.width = tc_text_rect.width;
+        vb_create_info.height = tc_text_rect.height;
+        if (tig_video_buffer_create(&vb_create_info, &tc_text_video_buffer) != TIG_OK) {
+            tig_video_buffer_destroy(tc_scratch_video_buffer);
+            return false;
+        }
+    } else {
+        tc_text_video_buffer = tc_scratch_video_buffer;
+    }
+
     // Create the backdrop video buffer for rendering the tinted background.
     vb_create_info.flags = TIG_VIDEO_BUFFER_CREATE_SYSTEM_MEMORY;
-    vb_create_info.width = tc_intermediate_video_buffer_rect.width;
-    vb_create_info.height = tc_intermediate_video_buffer_rect.height;
+    vb_create_info.width = tc_text_rect.width;
+    vb_create_info.height = tc_text_rect.height;
     vb_create_info.background_color = 0;
     if (tig_video_buffer_create(&vb_create_info, &tc_backdrop_video_buffer) != TIG_OK) {
+        if (tc_text_video_buffer != tc_scratch_video_buffer) {
+            tig_video_buffer_destroy(tc_text_video_buffer);
+        }
         tig_video_buffer_destroy(tc_scratch_video_buffer);
         return false;
     }
@@ -236,6 +277,10 @@ void tc_exit(void)
     tig_font_destroy(tc_white_font);
 
     // Destroy intermediate buffers.
+    if (tc_text_video_buffer != NULL && tc_text_video_buffer != tc_scratch_video_buffer) {
+        tig_video_buffer_destroy(tc_text_video_buffer);
+    }
+    tc_text_video_buffer = NULL;
     tig_video_buffer_destroy(tc_backdrop_video_buffer);
     tig_video_buffer_destroy(tc_scratch_video_buffer);
 
@@ -397,6 +442,9 @@ void tc_clear(bool compact)
     tig_video_buffer_fill(tc_scratch_video_buffer,
         &tc_intermediate_video_buffer_rect,
         tig_color_make(0, 0, 0));
+    if (tc_text_video_buffer != tc_scratch_video_buffer) {
+        tig_video_buffer_fill(tc_text_video_buffer, &tc_text_rect, tig_color_make(0, 0, 0));
+    }
 
     // Reset all option strings.
     for (idx = 0; idx < TEXT_CONVERSATION_LINES; idx++) {
@@ -411,8 +459,9 @@ void tc_clear(bool compact)
     dword_5FF544 = false;
 
     // Set default content size and center it horizontally.
-    tc_content_rect.width = 400;
-    tc_content_rect.height = 100;
+    // REMASTER: In the enlarged size.
+    tc_content_rect.width = tc_scaled(400);
+    tc_content_rect.height = tc_text_rect.height;
     tc_content_rect.x = (tc_iso_window_rect.width - tc_content_rect.width) / 2;
 
     // Adjust vertical position depending on normal vs. compact mode.
@@ -471,6 +520,15 @@ void tc_set_option(int index, const char* str)
     tig_video_buffer_fill(tc_scratch_video_buffer,
         &rect,
         tig_color_make(0, 0, 0));
+    if (tc_text_video_buffer != tc_scratch_video_buffer) {
+        TigRect text_rect;
+
+        text_rect.x = tc_scaled(rect.x);
+        text_rect.y = tc_scaled(rect.y);
+        text_rect.width = tc_scaled(rect.x + rect.width) - text_rect.x;
+        text_rect.height = tc_scaled(rect.y + rect.height) - text_rect.y;
+        tig_video_buffer_fill(tc_text_video_buffer, &text_rect, tig_color_make(0, 0, 0));
+    }
 
     highlighted = false;
 
@@ -486,8 +544,8 @@ void tc_set_option(int index, const char* str)
         && mouse_state.y - tc_iso_window_rect.y >= tc_content_rect.y
         && mouse_state.x - tc_iso_window_rect.x < tc_content_rect.x + tc_content_rect.width
         && mouse_state.y - tc_iso_window_rect.y < tc_content_rect.y + tc_content_rect.height
-        && mouse_state.y - tc_iso_window_rect.y - tc_content_rect.y >= rect.y
-        && mouse_state.y - tc_iso_window_rect.y - tc_content_rect.y < rect.y + rect.height) {
+        && mouse_state.y - tc_iso_window_rect.y - tc_content_rect.y >= tc_scaled(rect.y)
+        && mouse_state.y - tc_iso_window_rect.y - tc_content_rect.y < tc_scaled(rect.y + rect.height)) {
         highlighted = true;
 
         if (dword_5FF544) {
@@ -503,13 +561,20 @@ void tc_set_option(int index, const char* str)
     }
 
     // Render the option text to the scratch (text) video buffer.
+    // REMASTER: ...and enlarged into the buffer shown on screen.
+    if (tc_text_video_buffer != tc_scratch_video_buffer) {
+        tig_font_hd_begin(tc_scratch_video_buffer, tc_text_video_buffer, tc_scale);
+    }
     tig_font_write(tc_scratch_video_buffer, str, &rect, &dirty_rect);
+    if (tc_text_video_buffer != tc_scratch_video_buffer) {
+        tig_font_hd_end();
+    }
     tig_font_pop();
 
     // Update content rect's width and reposition it if the text in this option
     // is wider than the current width.
-    if (tc_content_rect.width < dirty_rect.width + TEXT_CONVERSATION_HOR_PADDING * 2) {
-        tc_content_rect.width = dirty_rect.width + TEXT_CONVERSATION_HOR_PADDING * 2;
+    if (tc_content_rect.width < tc_scaled(dirty_rect.width + TEXT_CONVERSATION_HOR_PADDING * 2)) {
+        tc_content_rect.width = tc_scaled(dirty_rect.width + TEXT_CONVERSATION_HOR_PADDING * 2);
         tc_content_rect.x = (tc_iso_window_rect.width - tc_content_rect.width) / 2;
     }
 
@@ -582,14 +647,16 @@ int tc_handle_message(TigMessage* msg)
         }
 
         // Calculate the option index based on the mouse's vertical position.
-        index = (mouse_y - (tc_iso_window_rect.y + tc_content_rect.y)) / (tc_intermediate_video_buffer_rect.height / TEXT_CONVERSATION_LINES);
+        index = (mouse_y - (tc_iso_window_rect.y + tc_content_rect.y)) / (tc_text_rect.height / TEXT_CONVERSATION_LINES);
+        index = SDL_min(index, TEXT_CONVERSATION_LINES - 1); // REMASTER: enlarged box
         if (tc_options[index] != NULL) {
             return index;
         }
         return -1;
     case TIG_MESSAGE_MOUSE_MOVE:
         // Calculate the option index based on the mouse's vertical position.
-        index = (mouse_y - (tc_iso_window_rect.y + tc_content_rect.y)) / (tc_intermediate_video_buffer_rect.height / TEXT_CONVERSATION_LINES);
+        index = (mouse_y - (tc_iso_window_rect.y + tc_content_rect.y)) / (tc_text_rect.height / TEXT_CONVERSATION_LINES);
+        index = SDL_min(index, TEXT_CONVERSATION_LINES - 1); // REMASTER: enlarged box
 
         // Clear the previous highlight if mouse moved to a different option.
         if (tc_highlighted_idx != index && tc_highlighted_idx != -1) {
@@ -701,7 +768,7 @@ void tc_render_internal(TigRectListNode* node)
     }
 
     // Switch to render from scratch (text) buffer to window.
-    vb_to_win_blt.src_video_buffer = tc_scratch_video_buffer;
+    vb_to_win_blt.src_video_buffer = tc_text_video_buffer; // REMASTER: enlarged text
 
     while (tmp_head != NULL) {
         vb_to_win_blt.src_rect = &(tmp_head->rect);
