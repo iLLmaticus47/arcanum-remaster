@@ -844,6 +844,34 @@ static tig_font_handle_t intgame_flare12_gray_font;
 static tig_font_handle_t intgame_rarity_morph15_fonts[ITEM_RARITY_COUNT];
 static tig_font_handle_t intgame_rarity_flare12_fonts[ITEM_RARITY_COUNT];
 
+// REMASTER: Item aptitude (neutral / magick / tech), shown as a label because
+// the rarity color replaces the original blue name of magick items.
+typedef enum ItemSchool {
+    ITEM_SCHOOL_NEUTRAL,
+    ITEM_SCHOOL_MAGICK,
+    ITEM_SCHOOL_TECH,
+    ITEM_SCHOOL_COUNT,
+} ItemSchool;
+
+static tig_font_handle_t intgame_school_flare12_fonts[ITEM_SCHOOL_COUNT];
+static const char* intgame_school_names[ITEM_SCHOOL_COUNT] = { "Neutral", "Magick", "Tech" };
+
+// Magick items have a positive magick/tech complexity, tech items a negative
+// one (the same field the original uses for the blue name and the magick
+// power / tech aptitude lines).
+static ItemSchool intgame_item_school(int64_t item_obj)
+{
+    int complexity = obj_field_int32_get(item_obj, OBJ_F_ITEM_MAGIC_TECH_COMPLEXITY);
+
+    if (complexity > 0) {
+        return ITEM_SCHOOL_MAGICK;
+    }
+    if (complexity < 0) {
+        return ITEM_SCHOOL_TECH;
+    }
+    return ITEM_SCHOOL_NEUTRAL;
+}
+
 // REMASTER: Shimmering text for divine items. The text is redrawn character
 // by character in shades from deep orange to pale gold while a bright band
 // sweeps across it.
@@ -859,15 +887,16 @@ typedef enum IntgameShimmerSlot {
     SHIMMER_SLOT_COUNT,
 } IntgameShimmerSlot;
 
+// The text is rendered whole, once per shade, into off-screen buffers (so the
+// layout is exactly the font's own); each frame copies narrow vertical strips
+// from the buffer whose shade matches the strip's distance to the band.
+#define SHIMMER_STRIP 2
+
 typedef struct IntgameShimmer {
     bool active;
     tig_window_handle_t window_handle;
     TigRect rect;
-    char text[SHIMMER_MAX_TEXT + 1];
-    int len;
-    int char_x[SHIMMER_MAX_TEXT + 1];
-    tig_font_handle_t* fonts;
-    tig_color_t background_color;
+    TigVideoBuffer* shade_buffers[SHIMMER_SHADES];
 } IntgameShimmer;
 
 static tig_font_handle_t intgame_shimmer_morph15_fonts[SHIMMER_SHADES];
@@ -1079,8 +1108,22 @@ bool intgame_init(GameInitInfo* init_info)
             { 255, 210, 60 },
             { 255, 130, 0 },
         };
+        static const int school_colors[ITEM_SCHOOL_COUNT][3] = {
+            { 170, 165, 150 }, // neutral: gray
+            { 120, 150, 255 }, // magick: blue
+            { 215, 165, 80 }, // tech: brass
+        };
         int rarity;
         int shade;
+        int school;
+
+        for (school = 0; school < ITEM_SCHOOL_COUNT; school++) {
+            font.flags = 0;
+            tig_art_interface_id_create(229, 0, 0, 0, &(font.art_id));
+            font.str = NULL;
+            font.color = tig_color_make(school_colors[school][0], school_colors[school][1], school_colors[school][2]);
+            tig_font_create(&font, &(intgame_school_flare12_fonts[school]));
+        }
 
         // Shimmer shades: deep orange to pale gold.
         for (shade = 0; shade < SHIMMER_SHADES; shade++) {
@@ -1240,6 +1283,10 @@ void intgame_exit(void)
         for (shade = 0; shade < SHIMMER_SHADES; shade++) {
             tig_font_destroy(intgame_shimmer_morph15_fonts[shade]);
             tig_font_destroy(intgame_shimmer_flare12_fonts[shade]);
+        }
+
+        for (shade = 0; shade < ITEM_SCHOOL_COUNT; shade++) {
+            tig_font_destroy(intgame_school_flare12_fonts[shade]);
         }
     }
     tig_font_destroy(intgame_flare12_blue_font);
@@ -7222,6 +7269,47 @@ void intgame_examine_item(int64_t pc_obj, int64_t item_obj, char* str)
             MSG_TEXT_HALIGN_LEFT);
     }
 
+    // REMASTER: "Neutral" / "Magick" / "Tech" label right after the name (the
+    // rarity color took over the original blue magick name). Skipped when it
+    // does not fit next to the name and the weapon speed; the tooltip always
+    // shows it.
+    if ((obj_type == OBJ_TYPE_WEAPON || obj_type == OBJ_TYPE_ARMOR)
+        && !intgame_is_compact_interface()) {
+        ItemSchool school = intgame_item_school(item_obj);
+        TigFont name_desc;
+        TigFont label_desc;
+        TigRect label_rect;
+        int available;
+
+        tig_font_push(intgame_morph15_white_font);
+        name_desc.str = str;
+        name_desc.width = 0;
+        name_desc.height = 0;
+        tig_font_measure(&name_desc);
+        tig_font_pop();
+
+        tig_font_push(intgame_school_flare12_fonts[school]);
+        label_desc.str = intgame_school_names[school];
+        label_desc.width = 0;
+        label_desc.height = 0;
+        tig_font_measure(&label_desc);
+        tig_font_pop();
+
+        label_rect.x = stru_5C70C8.x + name_desc.width + 10;
+        label_rect.y = stru_5C70C8.y + 3;
+        label_rect.height = stru_5C70C8.height;
+        available = stru_5C70C8.x + stru_5C70C8.width - label_rect.x - (obj_type == OBJ_TYPE_WEAPON ? 80 : 0);
+        label_rect.width = available;
+
+        if (name_desc.width < stru_5C70C8.width && label_desc.width <= available) {
+            intgame_message_window_write_text(intgame_rotwin_text_frame[intgame_iso_window_type].window_handle,
+                (char*)intgame_school_names[school],
+                &label_rect,
+                intgame_school_flare12_fonts[school],
+                MSG_TEXT_HALIGN_LEFT);
+        }
+    }
+
     if (obj_type == OBJ_TYPE_WEAPON) {
         value = item_weapon_magic_speed(item_obj, pc_obj);
 
@@ -7457,68 +7545,91 @@ void intgame_examine_item(int64_t pc_obj, int64_t item_obj, char* str)
 // REMASTER: Shimmering text --------------------------------------------------
 
 // Starts (or restarts) shimmering `text` at (`x`, `y`) in `window_handle`.
-// `fonts` is one of the SHIMMER_SHADES font arrays; `background_color` is
-// used to clear behind the text before each frame.
+// `fonts` is one of the SHIMMER_SHADES font arrays; `background_color` must
+// match what is behind the text (the buffers are opaque).
 void intgame_shimmer_start(IntgameShimmerSlot slot, tig_window_handle_t window_handle, int x, int y, const char* text, tig_font_handle_t* fonts, tig_color_t background_color)
 {
     IntgameShimmer* shimmer = &(intgame_shimmers[slot]);
     TigFont font_desc;
-    char prefix[SHIMMER_MAX_TEXT + 1];
-    int index;
-    int height = 0;
+    TigVideoBufferCreateInfo vb_create_info;
+    TigRect text_rect;
+    int shade;
 
-    shimmer->active = false;
+    intgame_shimmer_stop(slot);
 
     if (window_handle == TIG_WINDOW_HANDLE_INVALID || text == NULL || text[0] == '\0') {
         return;
     }
 
-    SDL_strlcpy(shimmer->text, text, sizeof(shimmer->text));
-    shimmer->len = (int)strlen(shimmer->text);
-    shimmer->window_handle = window_handle;
-    shimmer->fonts = fonts;
-    shimmer->background_color = background_color;
-
-    // Character positions from the widths of growing prefixes (all shades
-    // share the same glyphs, so measuring with the first one is enough).
     tig_font_push(fonts[0]);
-    shimmer->char_x[0] = 0;
-    for (index = 1; index <= shimmer->len; index++) {
-        memcpy(prefix, shimmer->text, index);
-        prefix[index] = '\0';
-        font_desc.str = prefix;
-        font_desc.width = 0;
-        font_desc.height = 0;
-        tig_font_measure(&font_desc);
-        shimmer->char_x[index] = font_desc.width;
-        if (font_desc.height > height) {
-            height = font_desc.height;
-        }
-    }
+    font_desc.str = text;
+    font_desc.width = 0;
+    font_desc.height = 0;
+    tig_font_measure(&font_desc);
     tig_font_pop();
 
+    if (font_desc.width <= 0 || font_desc.height <= 0) {
+        return;
+    }
+
+    shimmer->window_handle = window_handle;
     shimmer->rect.x = x;
     shimmer->rect.y = y;
-    shimmer->rect.width = shimmer->char_x[shimmer->len] + 2;
-    shimmer->rect.height = height;
-    shimmer->active = true;
+    shimmer->rect.width = font_desc.width;
+    shimmer->rect.height = font_desc.height;
 
+    // Render the whole text once per shade, exactly as the font draws it.
+    vb_create_info.flags = TIG_VIDEO_BUFFER_CREATE_SYSTEM_MEMORY;
+    vb_create_info.width = font_desc.width;
+    vb_create_info.height = font_desc.height;
+    vb_create_info.background_color = background_color;
+    vb_create_info.color_key = background_color;
+
+    text_rect.x = 0;
+    text_rect.y = 0;
+    text_rect.width = font_desc.width;
+    text_rect.height = font_desc.height;
+
+    for (shade = 0; shade < SHIMMER_SHADES; shade++) {
+        if (tig_video_buffer_create(&vb_create_info, &(shimmer->shade_buffers[shade])) != TIG_OK) {
+            shimmer->shade_buffers[shade] = NULL;
+            intgame_shimmer_stop(slot);
+            return;
+        }
+
+        tig_video_buffer_fill(shimmer->shade_buffers[shade], &text_rect, background_color);
+        tig_font_push(fonts[shade]);
+        tig_font_write(shimmer->shade_buffers[shade], text, &text_rect, NULL);
+        tig_font_pop();
+    }
+
+    shimmer->active = true;
     intgame_shimmer_draw(slot);
 }
 
 void intgame_shimmer_stop(IntgameShimmerSlot slot)
 {
-    intgame_shimmers[slot].active = false;
+    IntgameShimmer* shimmer = &(intgame_shimmers[slot]);
+    int shade;
+
+    shimmer->active = false;
+
+    for (shade = 0; shade < SHIMMER_SHADES; shade++) {
+        if (shimmer->shade_buffers[shade] != NULL) {
+            tig_video_buffer_destroy(shimmer->shade_buffers[shade]);
+            shimmer->shade_buffers[shade] = NULL;
+        }
+    }
 }
 
 void intgame_shimmer_draw(IntgameShimmerSlot slot)
 {
     IntgameShimmer* shimmer = &(intgame_shimmers[slot]);
     TigWindowData window_data;
-    TigRect char_rect;
-    char ch[2];
+    TigRect src_rect;
+    TigRect dst_rect;
     int band_x;
-    int index;
+    int x;
     int center;
     int distance;
     int shade;
@@ -7529,38 +7640,33 @@ void intgame_shimmer_draw(IntgameShimmerSlot slot)
     }
 
     if (tig_window_data(shimmer->window_handle, &window_data) != TIG_OK) {
-        shimmer->active = false;
+        intgame_shimmer_stop(slot);
         return;
     }
 
-    // The bright band travels from before the first to past the last
-    // character, then starts over.
-    span = shimmer->char_x[shimmer->len] + SHIMMER_BAND * 2;
+    // The bright band travels from before the left edge to past the right
+    // edge, then starts over.
+    span = shimmer->rect.width + SHIMMER_BAND * 2;
     band_x = (int)((SDL_GetTicks() % SHIMMER_PERIOD_MS) * (uint64_t)span / SHIMMER_PERIOD_MS) - SHIMMER_BAND;
 
-    tig_window_fill(shimmer->window_handle, &(shimmer->rect), shimmer->background_color);
+    src_rect.y = 0;
+    src_rect.height = shimmer->rect.height;
+    dst_rect.y = shimmer->rect.y;
+    dst_rect.height = shimmer->rect.height;
 
-    ch[1] = '\0';
-    for (index = 0; index < shimmer->len; index++) {
-        if (shimmer->text[index] == ' ') {
-            continue;
-        }
-
-        center = (shimmer->char_x[index] + shimmer->char_x[index + 1]) / 2;
+    for (x = 0; x < shimmer->rect.width; x += SHIMMER_STRIP) {
+        center = x + SHIMMER_STRIP / 2;
         distance = center > band_x ? center - band_x : band_x - center;
         shade = distance < SHIMMER_BAND
             ? (SHIMMER_SHADES - 1) * (SHIMMER_BAND - distance) / SHIMMER_BAND
             : 0;
 
-        ch[0] = shimmer->text[index];
-        char_rect.x = shimmer->rect.x + shimmer->char_x[index];
-        char_rect.y = shimmer->rect.y;
-        char_rect.width = shimmer->char_x[index + 1] - shimmer->char_x[index] + 4;
-        char_rect.height = shimmer->rect.height;
+        src_rect.x = x;
+        src_rect.width = x + SHIMMER_STRIP <= shimmer->rect.width ? SHIMMER_STRIP : shimmer->rect.width - x;
+        dst_rect.x = shimmer->rect.x + x;
+        dst_rect.width = src_rect.width;
 
-        tig_font_push(shimmer->fonts[shade]);
-        tig_window_text_write(shimmer->window_handle, ch, &char_rect);
-        tig_font_pop();
+        tig_window_copy_from_vbuffer(shimmer->window_handle, &dst_rect, shimmer->shade_buffers[shade], &src_rect);
     }
 }
 
@@ -7794,6 +7900,15 @@ void intgame_item_tooltip_show(int64_t pc_obj, int64_t item_obj, int x, int y)
             lines[cnt].font = intgame_rarity_flare12_fonts[rarity];
             cnt++;
         }
+    }
+
+    // REMASTER: Neutral / Magick / Tech.
+    if (obj_type == OBJ_TYPE_WEAPON || obj_type == OBJ_TYPE_ARMOR) {
+        ItemSchool school = intgame_item_school(item_obj);
+
+        SDL_strlcpy(lines[cnt].text, intgame_school_names[school], sizeof(lines[cnt].text));
+        lines[cnt].font = intgame_school_flare12_fonts[school];
+        cnt++;
     }
 
     if (obj_type == OBJ_TYPE_WEAPON || obj_type == OBJ_TYPE_ARMOR) {

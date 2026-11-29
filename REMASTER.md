@@ -42,6 +42,9 @@ You must own Arcanum to play. This repository contains no game data.
   original colors) and the tooltip starts with the tier. Divine names shimmer (a bright
   band sweeps across them). Magick items reveal their tier once identified. Nothing is
   saved.
+- Weapons and armor show their aptitude, Magick (blue), Tech (brass) or Neutral (gray),
+  next to the name and in the tooltip, since the tier color replaces the original blue
+  magick name. See `remaster/docs/ITEM_RARITY.md` for how every item was classified.
 - Divine items are priceless: the tooltip shows "Value: Priceless" and merchants neither
   buy nor sell them (the barter screen refuses the trade). This is engine logic, so item
   data and saves are unchanged.
