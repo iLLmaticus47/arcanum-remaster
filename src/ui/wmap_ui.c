@@ -291,6 +291,8 @@ static void wmap_town_zoom_limits(WmapInfo* wmap_info);
 static void wmap_town_zoom_clamp(WmapInfo* wmap_info);
 static void wmap_town_zoom_set(int zoom);
 static void wmap_town_small_tiles_free(void);
+static void wmap_town_tile_fog_free(void);
+static void wmap_town_tick(void);
 static void wmap_town_refresh_zoomed(TigRect* bounds, TigRect* dirty_rect, TigVideoBufferBlitInfo* vb_blit_info);
 static void sub_566A80(WmapInfo* a1, TigRect* a2, TigRect* a3);
 static void sub_566D10(int type, WmapCoords* coords, TigRect* a3, TigRect* a4, WmapInfo* wmap_info);
@@ -1442,7 +1444,7 @@ void wmap_ui_close(void)
             tig_font_destroy(wmap_note_type_info[index].font);
         }
         tig_video_buffer_destroy(dword_64E7F4);
-        wmap_town_small_tiles_free(); // REMASTER: town map zoom
+        wmap_town_tile_fog_free(); // REMASTER: town map zoom
         wmap_ui_created = 0;
         wmap_ui_obj = OBJ_HANDLE_NULL;
         wmap_ui_spell = -1;
@@ -1806,6 +1808,7 @@ bool wmap_ui_message_filter(TigMessage* msg)
     }
 
     wmap_ui_handle_scroll();
+    wmap_town_tick(); // REMASTER: town map zoom
 
     wmap_info = &(wmap_ui_mode_info[wmap_ui_mode]);
 
@@ -2682,9 +2685,9 @@ bool wmap_load_townmap_info(void)
     wmap_info->field_30 = wmap_info->num_vert_tiles * wmap_info->tile_height - wmap_info->field_28;
     wmap_info->field_64 = wmap_info->num_vert_tiles * wmap_info->tile_height - wmap_info->rect.height;
 
-    // REMASTER: Town map zoom: drop reduced tiles of the previous town and
-    // keep the chosen zoom.
-    wmap_town_small_tiles_free();
+    // REMASTER: Town map zoom: the explored area may have changed; reduced
+    // tiles of the same town are kept. Keep the chosen zoom.
+    wmap_town_tile_fog_free();
     if (wmap_town_zoom > 1) {
         wmap_town_zoom_limits(wmap_info);
     }
@@ -4703,6 +4706,7 @@ static int wmap_town_zoom = 1;
 static TigVideoBuffer** wmap_town_small_tiles;
 static int wmap_town_small_tiles_count;
 static int wmap_town_small_tiles_zoom;
+static int wmap_town_small_tiles_map;
 
 // Fog of war of each tile (`townmap_tile_blit_info` looks files up in the
 // archives, far too slow for hundreds of tiles per redraw). Kept while the map
@@ -4812,7 +4816,12 @@ void wmap_town_small_tiles_free(void)
 
     wmap_town_small_tiles_count = 0;
     wmap_town_small_tiles_zoom = 0;
+    wmap_town_small_tiles_map = TOWNMAP_NONE;
+}
 
+// The explored area may have grown since the map was last open.
+static void wmap_town_tile_fog_free(void)
+{
     if (wmap_town_tile_fog != NULL) {
         FREE(wmap_town_tile_fog);
         wmap_town_tile_fog = NULL;
@@ -4894,11 +4903,15 @@ static TigVideoBuffer* wmap_town_small_tile(int idx, int col, int row, int* widt
     *width_ptr = width;
     *height_ptr = height;
 
-    if (wmap_town_small_tiles_zoom != zoom || wmap_town_small_tiles_count != wmap_info->num_tiles) {
+    if (wmap_town_small_tiles == NULL
+        || wmap_town_small_tiles_zoom != zoom
+        || wmap_town_small_tiles_map != wmap_ui_townmap
+        || wmap_town_small_tiles_count != wmap_info->num_tiles) {
         wmap_town_small_tiles_free();
         wmap_town_small_tiles = (TigVideoBuffer**)CALLOC(sizeof(*wmap_town_small_tiles), wmap_info->num_tiles);
         wmap_town_small_tiles_count = wmap_info->num_tiles;
         wmap_town_small_tiles_zoom = zoom;
+        wmap_town_small_tiles_map = wmap_ui_townmap;
     }
 
     if (wmap_town_small_tiles[idx] != NULL) {
@@ -4970,6 +4983,44 @@ static TigVideoBuffer* wmap_town_small_tile(int idx, int col, int row, int* widt
     return small;
 }
 
+// Reducing a tile means reading it from the archives, so a zoomed out view
+// of a big town cannot be reduced at once without freezing the game. Each
+// redraw reduces tiles for at most this long; the rest are drawn on the next
+// frames (see `wmap_town_tick`).
+#define WMAP_TOWN_REDUCE_BUDGET_MS 6
+
+static bool wmap_town_pending;
+
+static bool wmap_town_small_tile_ready(int idx)
+{
+    WmapInfo* wmap_info = &(wmap_ui_mode_info[WMAP_UI_MODE_TOWN]);
+
+    return wmap_town_small_tiles != NULL
+        && wmap_town_small_tiles_zoom == wmap_town_zoom
+        && wmap_town_small_tiles_map == wmap_ui_townmap
+        && wmap_town_small_tiles_count == wmap_info->num_tiles
+        && wmap_town_small_tiles[idx] != NULL;
+}
+
+static bool wmap_town_tile_fog_ready(int idx)
+{
+    return wmap_town_tile_fog != NULL
+        && wmap_town_tile_fog_count == wmap_ui_mode_info[WMAP_UI_MODE_TOWN].num_tiles
+        && wmap_town_tile_fog[idx].state != 0;
+}
+
+// Called every frame: finishes a zoomed out view that ran out of time.
+static void wmap_town_tick(void)
+{
+    if (wmap_town_pending
+        && wmap_ui_mode == WMAP_UI_MODE_TOWN
+        && wmap_town_zoom > 1
+        && wmap_ui_mode_info[WMAP_UI_MODE_TOWN].refresh_rect != NULL) {
+        wmap_town_pending = false;
+        wmap_ui_mode_info[WMAP_UI_MODE_TOWN].refresh_rect(&(wmap_ui_mode_info[WMAP_UI_MODE_TOWN].rect));
+    }
+}
+
 // Draws the town map tiles reduced by the zoom into `dirty_rect`.
 void wmap_town_refresh_zoomed(TigRect* bounds, TigRect* dirty_rect, TigVideoBufferBlitInfo* vb_blit_info)
 {
@@ -4982,6 +5033,7 @@ void wmap_town_refresh_zoomed(TigRect* bounds, TigRect* dirty_rect, TigVideoBuff
     int max_col = SDL_min(wmap_floor_div(offset_x + bounds->width * zoom - 1, wmap_info->tile_width) + 1, wmap_info->num_hor_tiles);
     int max_row = SDL_min(wmap_floor_div(offset_y + bounds->height * zoom - 1, wmap_info->tile_height) + 1, wmap_info->num_vert_tiles);
     bool waitable = townmap_is_waitable(wmap_ui_townmap);
+    Uint64 start = SDL_GetTicks();
     int row;
     int col;
 
@@ -4995,6 +5047,15 @@ void wmap_town_refresh_zoomed(TigRect* bounds, TigRect* dirty_rect, TigVideoBuff
             TigRect lerp_rect;
             int width;
             int height;
+
+            // Out of time: leave the tile for the next frame.
+            if ((!waitable && !wmap_town_tile_fog_ready(idx))
+                || !wmap_town_small_tile_ready(idx)) {
+                if (SDL_GetTicks() - start >= WMAP_TOWN_REDUCE_BUDGET_MS) {
+                    wmap_town_pending = true;
+                    continue;
+                }
+            }
 
             // Skip unknown tiles cheaply (they would be filled black).
             if (!waitable && !wmap_town_tile_fog_get(idx, vb_blit_info)) {

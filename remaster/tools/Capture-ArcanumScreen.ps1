@@ -19,6 +19,7 @@ param(
     [string[]] $Wheel = @(),         # mouse wheel "x,y,notches" after the keys (negative = down), sent only to the game window
     [string[]] $ClicksAfter = @(),   # left clicks "x,y" after the keys and the wheel
     [switch] $PostKeys,              # post keys to the game window instead of typing them (works in the background)
+    [string[]] $Drag = @(),          # "x1,y1,x2,y2,ms": hold the left button at x1,y1, move to x2,y2 over ms, release (after the wheel)
     [int] $ClickWaitMs = 3000,
     [int] $LoadWaitSec = 12,
     [int] $KeyWaitMs = 1500,
@@ -112,6 +113,24 @@ try {
             Start-Sleep -Milliseconds 600
         }
         Start-Sleep -Milliseconds $KeyWaitMs
+    }
+
+    foreach ($d in $Drag) {
+        $v = $d -split ',' | ForEach-Object { [int]$_ }
+        $lp = [IntPtr](($v[1] -shl 16) -bor ($v[0] -band 0xFFFF))
+        [ArcWin]::PostMessage($h, 0x0200, [IntPtr]::Zero, $lp) | Out-Null   # WM_MOUSEMOVE
+        Start-Sleep -Milliseconds 200
+        [ArcWin]::PostMessage($h, 0x0201, [IntPtr]1, $lp) | Out-Null        # WM_LBUTTONDOWN
+        $steps = [math]::Max(1, [int]($v[4] / 30))
+        for ($i = 1; $i -le $steps; $i++) {
+            $x = $v[0] + [int](($v[2] - $v[0]) * $i / $steps)
+            $y = $v[1] + [int](($v[3] - $v[1]) * $i / $steps)
+            [ArcWin]::PostMessage($h, 0x0200, [IntPtr]1, [IntPtr](($y -shl 16) -bor ($x -band 0xFFFF))) | Out-Null   # WM_MOUSEMOVE, button held
+            Start-Sleep -Milliseconds 30
+        }
+        $lp = [IntPtr](($v[3] -shl 16) -bor ($v[2] -band 0xFFFF))
+        [ArcWin]::PostMessage($h, 0x0202, [IntPtr]::Zero, $lp) | Out-Null   # WM_LBUTTONUP
+        Start-Sleep -Milliseconds $ClickWaitMs
     }
 
     foreach ($c in $ClicksAfter) {

@@ -65,6 +65,7 @@ static bool highlight_toggled;
 // picture to autoshot.bmp once that many seconds of play have passed.
 static int autoshot_seconds;
 static int autoshot_count;
+static int autoshot_interval = 250;
 
 // REMASTER: Save roundtrip test mode state (see `-roundtrip:` in `main`).
 static const char* roundtrip_arg;
@@ -144,6 +145,12 @@ int main(int argc, char** argv)
         if (roundtrip_log != NULL) {
             SDL_SetLogOutputFunction(roundtrip_log_output, NULL);
         }
+    } else if (strstr(lpCmdLine, "-debuglog") != NULL) {
+        // REMASTER: Developer switch: the engine's debug log to debug.log.
+        roundtrip_log = fopen("debug.log", "w");
+        if (roundtrip_log != NULL) {
+            SDL_SetLogOutputFunction(roundtrip_log_output, NULL);
+        }
     }
 
     pch = strstr(lpCmdLine, "-autoshot:");
@@ -154,6 +161,11 @@ int main(int argc, char** argv)
     pch = strstr(lpCmdLine, "-autoshotcount:");
     if (pch != NULL) {
         autoshot_count = atoi(pch + 15);
+    }
+
+    pch = strstr(lpCmdLine, "-autoshotms:");
+    if (pch != NULL) {
+        autoshot_interval = atoi(pch + 12);
     }
 
     if (strstr(lpCmdLine, "-fps") != NULL) {
@@ -557,7 +569,7 @@ void main_loop(void)
                 if (autoshot_count <= 1) {
                     tig_video_capture_request("autoshot.bmp");
                     autoshot_seconds = 0;
-                } else if (autoshot_taken == 0 || tig_timer_between(autoshot_last, autoshot_now) >= 250) {
+                } else if (autoshot_taken == 0 || tig_timer_between(autoshot_last, autoshot_now) >= autoshot_interval) {
                     char autoshot_path[32];
 
                     snprintf(autoshot_path, sizeof(autoshot_path), "autoshot_%d.bmp", autoshot_taken);
