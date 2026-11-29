@@ -2831,9 +2831,34 @@ static bool inven_ui_drag_fits(int inventory_location, int64_t parent_obj)
 
 #define INVEN_UI_SWAP_MAX 32
 
-static bool inven_ui_is_stackable(int64_t item_obj)
+// Whether the cells of `item_obj` at `inventory_location` are inside the grid and
+// free. Unlike `item_inventory_slots_has_room_for` it does not let stackable items
+// (gold, ammo) skip the check by merging into another stack.
+static bool inven_ui_cells_free(int64_t item_obj, int inventory_location, int* slots, int num_rows)
 {
-    return sub_462410(item_obj, NULL) != -1;
+    int width;
+    int height;
+    int x;
+    int y;
+
+    if (inventory_location < 0) {
+        return false;
+    }
+
+    item_inv_icon_size(item_obj, &width, &height);
+    if (inventory_location % 10 + width > 10 || inventory_location / 10 + height > num_rows) {
+        return false;
+    }
+
+    for (y = 0; y < height; y++) {
+        for (x = 0; x < width; x++) {
+            if (slots[inventory_location + y * 10 + x] != 0) {
+                return false;
+            }
+        }
+    }
+
+    return true;
 }
 
 // Best free location for `item_obj` in `slots`, nearest to `preferred`.
@@ -2847,7 +2872,7 @@ static int inven_ui_swap_find_spot(int64_t item_obj, int64_t parent_obj, int pre
         int distance = SDL_abs(loc % 10 - preferred % 10) + SDL_abs(loc / 10 - preferred / 10);
 
         if ((best == -1 || distance < best_distance)
-            && item_inventory_slots_has_room_for(item_obj, parent_obj, loc, slots)) {
+            && inven_ui_cells_free(item_obj, loc, slots, num_rows)) {
             best = loc;
             best_distance = distance;
         }
@@ -2873,7 +2898,7 @@ static bool inven_ui_drag_swap(int target_location, int64_t parent_obj)
     int y;
     int idx;
 
-    // Same owner, from the grid to the grid, nothing stackable.
+    // Same owner, from the grid to the grid.
     if (parent_obj != qword_681450
         || IS_WEAR_INV_LOC(old_location)
         || IS_HOTKEY_INV_LOC(old_location)
@@ -2881,7 +2906,6 @@ static bool inven_ui_drag_swap(int target_location, int64_t parent_obj)
         || IS_HOTKEY_INV_LOC(target_location)
         || inven_ui_mode == INVEN_UI_MODE_STEAL
         || (inven_ui_mode == INVEN_UI_MODE_BARTER && parent_obj != inven_ui_pc_obj)
-        || inven_ui_is_stackable(inven_ui_drag_item_obj)
         || item_check_remove(inven_ui_drag_item_obj) != ITEM_CANNOT_OK) {
         return false;
     }
@@ -2932,7 +2956,6 @@ static bool inven_ui_drag_swap(int target_location, int64_t parent_obj)
 
             if (idx == num_covered) {
                 if (num_covered == INVEN_UI_SWAP_MAX
-                    || inven_ui_is_stackable(item_obj)
                     || item_check_remove(item_obj) != ITEM_CANNOT_OK) {
                     return false;
                 }
@@ -2953,7 +2976,7 @@ static bool inven_ui_drag_swap(int target_location, int64_t parent_obj)
         item_inventory_slots_set(covered[idx], covered_locations[idx], slots, 0);
     }
 
-    if (!item_inventory_slots_has_room_for(inven_ui_drag_item_obj, parent_obj, target_location, slots)) {
+    if (!inven_ui_cells_free(inven_ui_drag_item_obj, target_location, slots, num_rows)) {
         return false;
     }
     item_inventory_slots_set(inven_ui_drag_item_obj, target_location, slots, -1);
@@ -2965,7 +2988,7 @@ static bool inven_ui_drag_swap(int target_location, int64_t parent_obj)
 
         if (col >= 0 && col < 10 && row >= 0 && row < num_rows) {
             preferred = row * 10 + col;
-            if (!item_inventory_slots_has_room_for(covered[idx], parent_obj, preferred, slots)) {
+            if (!inven_ui_cells_free(covered[idx], preferred, slots, num_rows)) {
                 preferred = inven_ui_swap_find_spot(covered[idx], parent_obj, preferred, slots, num_rows);
             }
         } else {
