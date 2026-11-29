@@ -67,6 +67,10 @@ You must own Arcanum to play. This repository contains no game data.
   - condition, weight and magickal or technological complexity;
   - a comparison with the item equipped in the same slot (better in green, worse in red) and
     the value. Magick bonuses of unidentified items stay hidden ("Unidentified").
+  - every number is what the game applies to your character: magickal parts are scaled by
+    your magick aptitude and shown separately (e.g. "Armor class 25 (15 +10)"), technological
+    items include their penalties for magick users, and weapons and armor show the magick
+    power available to you (or the critical failure chance of tech items).
 - Item rarity: weapons and armor (body armor, robes, shields, helmets, gloves, boots,
   rings, amulets) are ranked common, rare, epic, legendary or divine in `rarity.ini`
   (copied from `remaster/data/rarity.ini`, keyed by description number). Names show in the
