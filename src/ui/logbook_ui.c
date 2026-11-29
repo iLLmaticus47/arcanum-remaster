@@ -687,6 +687,16 @@ bool logbook_ui_message_filter(TigMessage* msg)
     UiMessage ui_message;
 
     if (msg->type == TIG_MESSAGE_MOUSE) {
+        // REMASTER: Mouse wheel turns pages (up = back, down = forward).
+        if (msg->data.mouse.event == TIG_MESSAGE_MOUSE_WHEEL) {
+            if (msg->data.mouse.dy > 0) {
+                logbook_ui_turn_page_left();
+            } else if (msg->data.mouse.dy < 0) {
+                logbook_ui_turn_page_right();
+            }
+            return true;
+        }
+
         // Clicking on the PC lens closes logbook UI.
         if (msg->data.mouse.event == TIG_MESSAGE_MOUSE_LEFT_BUTTON_UP
             && intgame_pc_lens_check_pt(msg->data.mouse.x, msg->data.mouse.y)) {

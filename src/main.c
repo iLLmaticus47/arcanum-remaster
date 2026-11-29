@@ -57,6 +57,9 @@ static void handle_mouse_scroll(void);
 static void handle_keyboard_scroll(void);
 static void build_cmd_line(char* dst, size_t size, int argc, char** argv);
 
+// REMASTER: Permanent object highlighting, switched with Tab.
+static bool highlight_toggled;
+
 // REMASTER: Save roundtrip test mode state (see `-roundtrip:` in `main`).
 static const char* roundtrip_arg;
 static FILE* roundtrip_log;
@@ -523,8 +526,24 @@ void main_loop(void)
 
             if (message.type == TIG_MESSAGE_KEYBOARD) {
                 // CE: Toggle highlight mode when Left Alt is pressed.
+                // REMASTER: Holding Left Alt highlights temporarily; releasing
+                // it goes back to the state chosen with Tab.
                 if (message.data.keyboard.scancode == SDL_SCANCODE_LALT) {
-                    object_highlight_mode_set(message.data.keyboard.pressed);
+                    object_highlight_mode_set(message.data.keyboard.pressed || highlight_toggled);
+                }
+
+                // REMASTER: Tab switches permanent highlighting on and off.
+                if (message.data.keyboard.scancode == SDL_SCANCODE_TAB
+                    && !message.data.keyboard.pressed
+                    && !textedit_ui_is_focused()) {
+                    UiMessage ui_message;
+
+                    highlight_toggled = !highlight_toggled;
+                    object_highlight_mode_set(highlight_toggled);
+
+                    ui_message.type = UI_MSG_TYPE_FEEDBACK;
+                    ui_message.str = highlight_toggled ? "Highlighting: on" : "Highlighting: off";
+                    ui_display_msg(&ui_message);
                 }
 
                 if (!message.data.keyboard.pressed) {

@@ -2694,6 +2694,35 @@ void intgame_process_event(TigMessage* msg)
         sub_57F1D0(msg->data.keyboard.scancode - SDL_SCANCODE_1);
     }
 
+    // REMASTER: Mouse wheel over the message box on the bottom bar scrolls the
+    // message history (up = older), like its two arrow buttons.
+    if (msg->type == TIG_MESSAGE_MOUSE
+        && msg->data.mouse.event == TIG_MESSAGE_MOUSE_WHEEL
+        && msg->data.mouse.dy != 0
+        && intgame_iso_window_type == ROTWIN_TYPE_MSG
+        && !intgame_compact_interface) {
+        // The frame is relative to its bottom bar window (see
+        // `iso_interface_create`).
+        TigRect rect = intgame_rotwin_text_frame[ROTWIN_TYPE_MSG].rect;
+        TigWindowData bar_window_data;
+
+        if (intgame_rotwin_text_frame[ROTWIN_TYPE_MSG].window_handle != TIG_WINDOW_HANDLE_INVALID
+            && tig_window_data(intgame_rotwin_text_frame[ROTWIN_TYPE_MSG].window_handle, &bar_window_data) == TIG_OK
+            && (bar_window_data.flags & TIG_WINDOW_HIDDEN) == 0
+            && (rect.x += bar_window_data.rect.x, rect.y += bar_window_data.rect.y, true)
+            && msg->data.mouse.x >= rect.x
+            && msg->data.mouse.x < rect.x + rect.width
+            && msg->data.mouse.y >= rect.y
+            && msg->data.mouse.y < rect.y + rect.height) {
+            if (msg->data.mouse.dy > 0) {
+                intgame_message_history_scroll_up();
+            } else {
+                intgame_message_history_scroll_down();
+            }
+            return;
+        }
+    }
+
     switch (intgame_mode_get()) {
     case INTGAME_MODE_MAIN:
         switch (msg->type) {
