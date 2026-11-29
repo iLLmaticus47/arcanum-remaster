@@ -37,6 +37,12 @@ You must own Arcanum to play. This repository contains no game data.
   detail. `Filter = smooth|sharp` in `remaster.ini` (`-filter:` overrides). If the GPU
   renderer is unavailable the game falls back to the sharp filter. F12 then saves the final
   picture as shown. Rebuild the shader header with `remaster/shaders/build-shaders.ps1`.
+- HD interface (`UiHD = on` in `remaster.ini`, `-uihd:on|off`): interface windows are drawn
+  into buffers twice their size. Art blitted plainly into them is taken from
+  `hd\<art path>_f<frame>.bmp` when present (32-bit with alpha, exactly 2x), otherwise the
+  original is doubled. `remaster/tools/Build-HdInterface.ps1` builds those files from your
+  own game data with Real-ESRGAN. The result is derived from the game's artwork: keep it
+  local, never publish it.
 - Developer switch `-autoshot:<seconds>` saves the final picture to `autoshot.bmp`.
 - Item tooltip: resting the cursor on an item in the inventory, loot or barter screen shows
   its numbers (also for items with a description), a comparison with the item equipped in

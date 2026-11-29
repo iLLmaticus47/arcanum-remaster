@@ -1776,6 +1776,26 @@ int tig_video_buffer_copy_scaled(TigVideoBuffer* src, const TigRect* src_rect, T
     return ok ? TIG_OK : TIG_ERR_GENERIC;
 }
 
+// Blends `src_rect` of an SDL surface (an HD art frame with alpha) into
+// `dst_rect` of a video buffer.
+int tig_video_buffer_blit_surface(TigVideoBuffer* dst, SDL_Surface* src, const TigRect* src_rect, const TigRect* dst_rect)
+{
+    SDL_Rect native_src_rect;
+    SDL_Rect native_dst_rect;
+
+    native_src_rect.x = src_rect->x;
+    native_src_rect.y = src_rect->y;
+    native_src_rect.w = src_rect->width;
+    native_src_rect.h = src_rect->height;
+
+    native_dst_rect.x = dst_rect->x;
+    native_dst_rect.y = dst_rect->y;
+    native_dst_rect.w = dst_rect->width;
+    native_dst_rect.h = dst_rect->height;
+
+    return SDL_BlitSurface(src, &native_src_rect, dst->surface, &native_dst_rect) ? TIG_OK : TIG_ERR_GENERIC;
+}
+
 // REMASTER: World layer control (layered rendering only).
 
 bool tig_video_is_layered(void)

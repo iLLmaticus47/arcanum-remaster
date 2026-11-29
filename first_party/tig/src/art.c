@@ -5448,6 +5448,12 @@ int tig_art_cache_entry_compare_name(const void* va, const void* vb)
     return strcmp(a->path, b->path);
 }
 
+// REMASTER: Public access to the art file path (used for HD art lookup).
+int tig_art_path_get(tig_art_id_t art_id, char* path, size_t maxlen)
+{
+    return tig_art_build_path(art_id, path, maxlen);
+}
+
 // 0x51AE50
 int tig_art_build_path(unsigned int art_id, char* path, size_t maxlen)
 {

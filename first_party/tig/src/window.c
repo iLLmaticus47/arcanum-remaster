@@ -162,6 +162,127 @@ static void tig_window_hd_sync(TigWindow* win, const TigRect* rect)
     tig_video_buffer_copy_scaled(win->video_buffer, &src_rect, win->hd_buffer, &dst_rect);
 }
 
+// HD art: `hd\<art path without extension>_f<frame>.bmp` (32-bit with alpha,
+// exactly `tig_window_hd_scale` times the frame size), loaded on first use and
+// cached by art id (missing files are cached too).
+#define TIG_WINDOW_HD_ART_CACHE_SIZE 8192
+
+typedef struct TigWindowHdArt {
+    tig_art_id_t art_id;
+    bool used;
+    SDL_Surface* surface;
+} TigWindowHdArt;
+
+static TigWindowHdArt tig_window_hd_art_cache[TIG_WINDOW_HD_ART_CACHE_SIZE];
+
+static SDL_Surface* tig_window_hd_art_load(tig_art_id_t art_id)
+{
+    char art_path[TIG_MAX_PATH];
+    char hd_path[TIG_MAX_PATH];
+    char* dot;
+    SDL_Surface* loaded;
+    SDL_Surface* converted;
+    int rotation;
+
+    if (tig_art_path_get(art_id, art_path, sizeof(art_path)) != TIG_OK) {
+        return NULL;
+    }
+
+    dot = strrchr(art_path, '.');
+    if (dot != NULL) {
+        *dot = '\0';
+    }
+
+    rotation = tig_art_id_rotation_get(art_id);
+    if (rotation > 0) {
+        SDL_snprintf(hd_path, sizeof(hd_path), "hd\\%s_r%d_f%d.bmp", art_path, rotation, tig_art_id_frame_get(art_id));
+    } else {
+        SDL_snprintf(hd_path, sizeof(hd_path), "hd\\%s_f%d.bmp", art_path, tig_art_id_frame_get(art_id));
+    }
+
+#ifndef _WIN32
+    for (dot = hd_path; *dot != '\0'; dot++) {
+        if (*dot == '\\') {
+            *dot = '/';
+        }
+    }
+#endif
+
+    loaded = SDL_LoadBMP(hd_path);
+    if (loaded == NULL) {
+        return NULL;
+    }
+
+    converted = SDL_ConvertSurface(loaded, SDL_PIXELFORMAT_ARGB8888);
+    SDL_DestroySurface(loaded);
+    if (converted != NULL) {
+        SDL_SetSurfaceBlendMode(converted, SDL_BLENDMODE_BLEND);
+    }
+
+    return converted;
+}
+
+static SDL_Surface* tig_window_hd_art_get(tig_art_id_t art_id)
+{
+    unsigned int index = (art_id * 2654435761u) % TIG_WINDOW_HD_ART_CACHE_SIZE;
+    unsigned int probe;
+
+    for (probe = 0; probe < TIG_WINDOW_HD_ART_CACHE_SIZE; probe++) {
+        TigWindowHdArt* entry = &(tig_window_hd_art_cache[(index + probe) % TIG_WINDOW_HD_ART_CACHE_SIZE]);
+
+        if (!entry->used) {
+            entry->used = true;
+            entry->art_id = art_id;
+            entry->surface = tig_window_hd_art_load(art_id);
+            return entry->surface;
+        }
+
+        if (entry->art_id == art_id) {
+            return entry->surface;
+        }
+    }
+
+    return NULL;
+}
+
+// Draws the HD version of an art blit into the window's HD buffer, if the
+// blit is a plain copy and an HD frame exists. Returns false when the caller
+// should mirror the normal result instead.
+static bool tig_window_hd_art_blit(TigWindow* win, TigArtBlitInfo* blit_info)
+{
+    SDL_Surface* surface;
+    TigRect src_rect;
+    TigRect dst_rect;
+    int scale = tig_window_hd_scale;
+
+    if (win->hd_buffer == NULL
+        || blit_info->src_rect == NULL
+        || blit_info->dst_rect == NULL
+        || (blit_info->flags & ~TIG_ART_BLT_PALETTE_ORIGINAL) != 0
+        || tig_art_id_palette_get(blit_info->art_id) != 0
+        || blit_info->src_rect->width != blit_info->dst_rect->width
+        || blit_info->src_rect->height != blit_info->dst_rect->height) {
+        return false;
+    }
+
+    surface = tig_window_hd_art_get(blit_info->art_id);
+    if (surface == NULL) {
+        return false;
+    }
+
+    src_rect.x = blit_info->src_rect->x * scale;
+    src_rect.y = blit_info->src_rect->y * scale;
+    src_rect.width = blit_info->src_rect->width * scale;
+    src_rect.height = blit_info->src_rect->height * scale;
+
+    dst_rect.x = blit_info->dst_rect->x * scale;
+    dst_rect.y = blit_info->dst_rect->y * scale;
+    dst_rect.width = blit_info->dst_rect->width * scale;
+    dst_rect.height = blit_info->dst_rect->height * scale;
+
+    return tig_video_buffer_blit_surface(win->hd_buffer, surface, &src_rect, &dst_rect) == TIG_OK;
+}
+
 // Puts `src_rect` (window coordinates) of the window on the screen at
 // `dst_rect` (interface space), from the HD buffer when there is one.
 static void tig_window_hd_present(TigWindow* win, TigVideoBuffer* src_video_buffer, TigRect* src_rect, TigRect* dst_rect)
@@ -978,7 +1099,11 @@ int tig_window_blit_art(tig_window_handle_t window_handle, TigArtBlitInfo* blit_
         return rc;
     }
 
-    tig_window_hd_sync(win, blit_info->dst_rect);
+    // REMASTER: Draw the HD frame over the (still in sync) HD buffer, or
+    // mirror the normal result when there is none.
+    if (!tig_window_hd_art_blit(win, blit_info)) {
+        tig_window_hd_sync(win, blit_info->dst_rect);
+    }
 
     rect = *(blit_info->dst_rect);
     rect.x += win->frame.x;
