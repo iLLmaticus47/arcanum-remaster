@@ -42,7 +42,9 @@ You must own Arcanum to play. This repository contains no game data.
   `hd\<art path>_f<frame>.bmp` when present (32-bit with alpha, exactly 2x), otherwise the
   original is doubled. `remaster/tools/Build-HdInterface.ps1` builds those files from your
   own game data with Real-ESRGAN. The result is derived from the game's artwork: keep it
-  local, never publish it.
+  local, never publish it. Interface text is drawn sharply at the HD size from the game's
+  own bitmap fonts (each glyph enlarged with Catmull-Rom and re-sharpened), so letters keep
+  their shape without enlarged pixels.
 - Developer switch `-autoshot:<seconds>` saves the final picture to `autoshot.bmp`.
 - Item tooltip: resting the cursor on an item in the inventory, loot or barter screen shows
   its numbers (also for items with a description), a comparison with the item equipped in
