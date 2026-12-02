@@ -122,6 +122,9 @@ source (32-bit).
   (up), keeping the same spot in the middle. Tiles are reduced by averaging and cached;
   notes, the party, routes and clicks work at every zoom. A town route leg that is too long
   for one path search (any click on a zoomed out map) gets waypoints added on the way, up to 20.
+  Each added waypoint must bring the route at least 3 tiles closer. A click on a spot that
+  cannot be reached (a wall, a house) ends the route at the nearest reachable point; a route
+  that cannot be found leaves no stray waypoints behind.
   The route is walked one waypoint at a time (also with Always Run); another order or combat
   ends it.
 - Test mode `-roundtrip:<dst slot>:<save>`: loads a save, writes it back and exits.

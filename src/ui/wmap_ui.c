@@ -3785,13 +3785,37 @@ void wmap_ui_town_route_ping(void)
     wmap_town_route_issue();
 }
 
-static bool wmap_town_route_bridge(WmapRouteType route_type, int64_t from, int64_t to)
+// Distance in tiles between two locations.
+static double wmap_town_route_distance(int64_t a, int64_t b)
+{
+    double dx = (double)LOCATION_GET_X(b) - (double)LOCATION_GET_X(a);
+    double dy = (double)LOCATION_GET_Y(b) - (double)LOCATION_GET_Y(a);
+
+    return SDL_sqrt(dx * dx + dy * dy);
+}
+
+// Every added waypoint must bring the route at least this much closer.
+#define WMAP_TOWN_MIN_PROGRESS 3.0
+// A target that cannot be reached itself (a click on a wall or a house) is
+// close enough when the route gets this near: it ends there instead.
+#define WMAP_TOWN_NEAR_ENOUGH 8.0
+
+// Adds waypoints from `from` towards `to`. On success `*end` is where the
+// route ends: `to`, or the reachable point nearest to it when `to` itself is
+// blocked. On failure the route is left exactly as it was.
+static bool wmap_town_route_bridge(WmapRouteType route_type, int64_t from, int64_t to, int64_t* end)
 {
     static const int sideways[] = { 0, 3, -3, 6, -6, 10, -10 };
     int64_t pc_obj = player_get_local_pc_obj();
     int64_t current = from;
+    int start_length = wmap_ui_routes[route_type].length;
 
-    while (!sub_44EB40(pc_obj, current, to)) {
+    for (;;) {
+        if (sub_44EB40(pc_obj, current, to)) {
+            *end = to;
+            return true;
+        }
+
         double cx = (double)LOCATION_GET_X(current);
         double cy = (double)LOCATION_GET_Y(current);
         double dx = (double)LOCATION_GET_X(to) - cx;
@@ -3802,9 +3826,17 @@ static bool wmap_town_route_bridge(WmapRouteType route_type, int64_t from, int64
         int step;
         int side;
 
+        // Next to a target that cannot be reached: end at the last waypoint
+        // (it becomes the final one, added by the caller).
+        if (distance <= WMAP_TOWN_NEAR_ENOUGH && wmap_ui_routes[route_type].length > start_length) {
+            wmap_ui_routes[route_type].length--;
+            *end = current;
+            return true;
+        }
+
         // Room for this waypoint and the final one.
         if (distance < 1.0 || wmap_ui_routes[route_type].length >= WMAP_TOWN_MAX_WAYPOINTS - 1) {
-            return false;
+            break;
         }
 
         reach = SDL_min(1.0, WMAP_TOWN_LEG_TILES / distance);
@@ -3822,21 +3854,26 @@ static bool wmap_town_route_bridge(WmapRouteType route_type, int64_t from, int64
                 }
 
                 candidate = location_make((int64_t)px, (int64_t)py);
-                if (candidate != current && sub_44EB40(pc_obj, current, candidate)) {
+                if (candidate != current
+                    && wmap_town_route_distance(candidate, to) <= distance - WMAP_TOWN_MIN_PROGRESS
+                    && sub_44EB40(pc_obj, current, candidate)) {
                     found = candidate;
                 }
             }
         }
 
         if (found == 0) {
-            return false;
+            break;
         }
 
         wmap_town_route_append(route_type, found);
         current = found;
     }
 
-    return true;
+    // Failed: take back every waypoint added here.
+    wmap_ui_routes[route_type].length = start_length;
+    dword_5C9AD8 = start_length > 0 ? start_length - 1 : 0;
+    return false;
 }
 
 // 0x5643E0
@@ -3852,6 +3889,8 @@ bool sub_5643E0(WmapCoords* coords)
     WmapPathInfo path_info;
     int steps;
     UiMessage ui_message;
+    int64_t bridge_end; // REMASTER
+    WmapCoords end_coords; // REMASTER
 
     if (dword_66D880) {
         if (wmap_ui_mode == WMAP_UI_MODE_TOWN) {
@@ -3890,11 +3929,17 @@ bool sub_5643E0(WmapCoords* coords)
 
         steps = sub_44EB40(player_get_local_pc_obj(), from, to);
 
-        // REMASTER: Too far for one leg: add waypoints on the way.
-        if (steps == 0 && wmap_town_route_bridge(route_type, from, to)) {
+        // REMASTER: Too far for one leg: add waypoints on the way. When the
+        // clicked spot itself is blocked, the route ends next to it.
+        if (steps == 0 && wmap_town_route_bridge(route_type, from, to, &bridge_end)) {
             wp_idx = wmap_ui_routes[route_type].length;
             wp = &(wmap_ui_routes[route_type].waypoints[wp_idx]);
             steps = 1;
+            if (bridge_end != to) {
+                to = bridge_end;
+                townmap_loc_to_coords(&wmap_ui_tmi, to, &(end_coords.x), &(end_coords.y));
+                coords = &end_coords;
+            }
         }
 
         if (steps == 0) {
