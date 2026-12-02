@@ -133,7 +133,7 @@ source (32-bit).
   buttons keep their colors. HD interface art is recolored the same way. Items, portraits and the
   world are not touched. Stored in `arcanum.cfg` as `interface theme` (0 light, 1 dark).
 - WASD movement (`ui/wasd_move.c`): holding W, A, S or D walks the character up, left, down
-  or right on screen; two keys give the diagonals, Shift runs (as does Always Run). The first
+  or right on screen; two keys give the diagonals. Shift runs, or with Always Run on, walks; it switches the walk going between walking and running on the go (the run flag and the walk frame are swapped, as the engine does when a walk is told to run), with no stop. The first
   press starts an ordinary walk; after that the steps still ahead in its path are rewritten
   every frame to follow the keys (4 steps ahead), without stopping, re-pathing or turning on
   the spot. A new direction turns the character at once, in the middle of its step: the step

@@ -311,23 +311,23 @@ static int wasd_move_choose(int64_t pc_obj, int64_t loc, int* rot_ptr, int64_t* 
 }
 
 // The character's walk (or run) to a tile, if one is going and its path is
-// ready. `*run_ptr` tells which of the two it is.
+// ready. `*run_ptr` tells whether it runs now.
 static AnimRunInfo* wasd_move_current_walk(int64_t pc_obj, bool* run_ptr)
 {
     AnimID anim_id;
     AnimRunInfo* run_info;
 
-    if (anim_is_current_goal_type(pc_obj, AG_RUN_TO_TILE, &anim_id)) {
-        *run_ptr = true;
-    } else if (anim_is_current_goal_type(pc_obj, AG_MOVE_TO_TILE, &anim_id)) {
-        *run_ptr = false;
-    } else {
+    if (!anim_is_current_goal_type(pc_obj, AG_RUN_TO_TILE, &anim_id)
+        && !anim_is_current_goal_type(pc_obj, AG_MOVE_TO_TILE, &anim_id)) {
         return NULL;
     }
 
     if (!anim_id_to_run_info(&anim_id, &run_info)) {
         return NULL;
     }
+
+    // Bit 0x40: running (whichever goal started the walk).
+    *run_ptr = (run_info->flags & 0x40) != 0;
 
     // Bit 0x01: the path is being (re)made.
     if ((run_info->path.flags & 0x01) != 0
@@ -337,6 +337,45 @@ static AnimRunInfo* wasd_move_current_walk(int64_t pc_obj, bool* run_ptr)
     }
 
     return run_info;
+}
+
+// Switches the walk going between walking and running without stopping it
+// (as the engine does when a walk is told to run): the run flag is set or
+// cleared, the frame of the walk is swapped for the same frame of the other
+// gait, and the speed is worked out again on the next frame. Running is
+// refused (and the walk goes on walking) when the character carries too much
+// or is out of fatigue, as in the engine.
+static void wasd_move_set_running(int64_t pc_obj, AnimRunInfo* run_info, bool run)
+{
+    tig_art_id_t art_id;
+    tig_art_id_t new_art_id;
+    TigArtFrameData frame_data;
+    int anim;
+
+    if (run) {
+        if (critter_fatigue_current(pc_obj) <= 0) {
+            return;
+        }
+        turn_on_running(run_info->id);
+        if ((run_info->flags & 0x40) == 0) {
+            return;
+        }
+    } else {
+        run_info->flags &= ~0x40;
+    }
+
+    art_id = obj_field_int32_get(pc_obj, OBJ_F_CURRENT_AID);
+    anim = tig_art_id_anim_get(art_id);
+    if (anim == TIG_ART_ANIM_WALK || anim == TIG_ART_ANIM_RUN) {
+        new_art_id = tig_art_id_anim_set(art_id, run ? TIG_ART_ANIM_RUN : TIG_ART_ANIM_WALK);
+        if (tig_art_frame_data(new_art_id, &frame_data) != TIG_OK) {
+            new_art_id = tig_art_id_frame_set(new_art_id, 0);
+        }
+        object_set_current_aid(pc_obj, new_art_id);
+    }
+
+    // Bit 0x80: work out the speed (frame time) again.
+    run_info->flags |= 0x80;
 }
 
 // The tile the character stands on once the current step is done.
@@ -636,9 +675,10 @@ static void wasd_move_update(int64_t pc_obj)
         wasd_move_slide = 0;
     }
 
+    // Shift switches gait: it runs, or with Always Run on, it walks.
     run = get_always_run(pc_obj)
-        || tig_kb_is_key_pressed(SDL_SCANCODE_LSHIFT)
-        || tig_kb_is_key_pressed(SDL_SCANCODE_RSHIFT);
+        != (tig_kb_is_key_pressed(SDL_SCANCODE_LSHIFT)
+            || tig_kb_is_key_pressed(SDL_SCANCODE_RSHIFT));
 
     if (combat_turn_based_is_active()) {
         wasd_move_update_turn_based(pc_obj, rot, run);
@@ -647,11 +687,15 @@ static void wasd_move_update(int64_t pc_obj)
 
     run_info = wasd_move_current_walk(pc_obj, &walk_run);
 
-    // Already walking the right way (walk or run): steer it.
+    // Already walking: steer it (and switch between walking and running on
+    // the go).
     if (run_info != NULL
-        && walk_run == run
         && run_info->path.curr < WASD_MOVE_PATH_LIMIT) {
         int turn_rot = rot;
+
+        if (walk_run != run) {
+            wasd_move_set_running(pc_obj, run_info, run);
+        }
 
         // The keys point another way than the step being walked: turn now,
         // not once the step is done.
@@ -669,8 +713,7 @@ static void wasd_move_update(int64_t pc_obj)
         return;
     }
 
-    // Standing (or switching between walking and running, or the path is
-    // used up): start a walk from here.
+    // Standing (or the path is used up): start a walk from here.
     from = obj_field_int64_get(pc_obj, OBJ_F_LOCATION);
     if (run_info != NULL) {
         from = wasd_move_step_end(pc_obj, run_info);
