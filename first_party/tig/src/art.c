@@ -2698,16 +2698,16 @@ void tig_art_dark_rgb(int* red, int* green, int* blue)
         warm = 0.0f;
     }
 
-    // Nearly grey pixels (wood grain, shadows) go along.
-    if (s < 0.08f) {
-        warm = SDL_max(warm, 0.6f);
-    }
+    // Nearly grey pixels (stone, steel, the grain of glass) stay as they are:
+    // their hue is noise, and recoloring some of them makes textures grainy.
+    // The effect grows smoothly with saturation.
+    warm *= tig_art_dark_clamp((s - 0.03f) / 0.30f);
 
     // Bright, saturated brass keeps its shine; vivid colors stay.
     brass = tig_art_dark_clamp((v - 0.45f) / 0.2f) * tig_art_dark_clamp((s - 0.3f) / 0.2f);
     weight = warm * (1.0f - brass) * tig_art_dark_clamp(1.4f - s);
 
-    v += (v * 0.42f - v) * weight;
+    v += (v * 0.5f - v) * weight;
     s += (s * 0.15f - s) * weight;
 
     c = v * s;
