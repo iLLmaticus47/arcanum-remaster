@@ -133,10 +133,13 @@ source (32-bit).
   buttons keep their colors. HD interface art is recolored the same way. Items, portraits and the
   world are not touched. Stored in `arcanum.cfg` as `interface theme` (0 light, 1 dark).
 - WASD movement (`ui/wasd_move.c`): holding W, A, S or D walks the character up, left, down
-  or right on screen; two keys give the diagonals, Shift runs (as does Always Run). The walk
-  target is kept 3 tiles ahead and moves along, so walking does not pause; a blocked direction
-  slides along the obstacle (the two neighbouring directions are tried). Letting go stops on the
-  next tile. The view glides after the character (`scroll_view_by`). Not in turn-based combat,
+  or right on screen; two keys give the diagonals, Shift runs (as does Always Run). The first
+  press starts an ordinary walk; after that the steps still ahead in its path are rewritten
+  every frame to follow the keys (4 steps ahead), so the character turns on the next tile
+  without stopping, re-pathing or turning on the spot. A blocked direction slides along the
+  obstacle, always to the same side. Tiles with other people (followers) count as blocked, since
+  walking into them makes the engine wait a second; a walk that still waits more than 250 ms is
+  restarted. Letting go stops on the tile the current step ends on. The view glides after the character (`scroll_view_by`). Not in turn-based combat,
   dialogs, the world map or while typing, nor with Ctrl or Alt held. While it is on, W (world
   map), A (repeat hotkey) and S (sleep) shortcuts are taken over; their buttons still work.
   Options > Video > "WASD Movement" (on by default; `wasd movement` in `arcanum.cfg`).
@@ -148,7 +151,9 @@ source (32-bit).
 ## Developer tools (`remaster/tools`)
 
 - `Capture-ArcanumScreen.ps1` starts the game windowed, optionally loads a save and presses
-  keys, and saves a screenshot of the game window only. `-Hold "W+D:1500"` holds keys.
+  keys, and saves a screenshot of the game window only. `-Hold "W+D:1500"` holds keys;
+  `-Hold "D:500;S+D:500"` holds segments back to back with a screenshot after each.
+  `-debuglog` (in `-ExtraArgs`) writes the engine's debug log to `debug.log`.
 - `Get-ArcanumDatEntries.ps1` lists or extracts files from `.dat` archives.
 - `ConvertFrom-ArcanumArt.ps1` renders a frame of an `.ART` file to PNG.
 

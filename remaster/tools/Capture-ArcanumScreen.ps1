@@ -103,6 +103,44 @@ try {
 
     # Held keys, posted to the game window.
     foreach ($hk in $Hold) {
+        if ($hk -like '*;*') {
+            # "W:400;W+D:400;D:400": segments held back to back (keys that stay
+            # down are not released in between); a screenshot after each one.
+            $down = @()
+            $seg = 0
+            foreach ($part in ($hk -split ';')) {
+                $p2 = $part -split ':'
+                $want = @($p2[0] -split '\+' | ForEach-Object { [int][char]$_.ToUpper() })
+                foreach ($code in $down) {
+                    if ($want -notcontains $code) {
+                        $scan = [ArcWin]::MapVirtualKey($code, 0)
+                        [ArcWin]::PostMessage($h, 0x0101, [IntPtr]$code, [IntPtr]([int](1 -bor ($scan -shl 16) -bor 0x40000000) -bor [int]0xC0000000)) | Out-Null
+                    }
+                }
+                foreach ($code in $want) {
+                    if ($down -notcontains $code) {
+                        $scan = [ArcWin]::MapVirtualKey($code, 0)
+                        [ArcWin]::PostMessage($h, 0x0100, [IntPtr]$code, [IntPtr](1 -bor ($scan -shl 16))) | Out-Null
+                    }
+                }
+                $down = $want
+                Start-Sleep -Milliseconds ([int]$p2[1])
+                $r0 = New-Object ArcWin+RECT
+                [ArcWin]::GetClientRect($h, [ref]$r0) | Out-Null
+                $b0 = New-Object System.Drawing.Bitmap ($r0.Right - $r0.Left), ($r0.Bottom - $r0.Top)
+                $g0 = [System.Drawing.Graphics]::FromImage($b0); $hdc0 = $g0.GetHdc()
+                [ArcWin]::PrintWindow($h, $hdc0, 3) | Out-Null
+                $g0.ReleaseHdc($hdc0); $g0.Dispose()
+                $b0.Save(($Out -replace '\.png$', "_seg$seg.png"), [System.Drawing.Imaging.ImageFormat]::Png); $b0.Dispose()
+                $seg++
+            }
+            foreach ($code in $down) {
+                $scan = [ArcWin]::MapVirtualKey($code, 0)
+                [ArcWin]::PostMessage($h, 0x0101, [IntPtr]$code, [IntPtr]([int](1 -bor ($scan -shl 16) -bor 0x40000000) -bor [int]0xC0000000)) | Out-Null
+            }
+            Start-Sleep -Milliseconds $HoldWaitMs
+            continue
+        }
         $parts = $hk -split ':'
         $codes = @($parts[0] -split '\+' | ForEach-Object { [int][char]$_.ToUpper() })
         foreach ($code in $codes) {
