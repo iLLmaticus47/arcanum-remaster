@@ -8269,18 +8269,9 @@ void intgame_item_tooltip_show(int64_t pc_obj, int64_t item_obj, int x, int y)
         return;
     }
 
-    // REMASTER: The item's name on top, in its tier color (unidentified items
-    // show the name the game gives them until identified), then the tier.
+    // REMASTER: Rarity tier first, in its color.
     {
         ItemRarity rarity = rarity_get(item_obj);
-
-        object_examine(item_obj, pc_obj, lines[cnt].text);
-        if (lines[cnt].text[0] != '\0') {
-            lines[cnt].font = rarity != ITEM_RARITY_NONE
-                ? intgame_rarity_flare12_fonts[rarity]
-                : intgame_flare12_white_font;
-            cnt++;
-        }
 
         if (rarity != ITEM_RARITY_NONE) {
             SDL_strlcpy(lines[cnt].text, rarity_name(rarity), sizeof(lines[cnt].text));
@@ -8441,7 +8432,7 @@ void intgame_item_tooltip_show(int64_t pc_obj, int64_t item_obj, int x, int y)
         rect.y += line_heights[index] + ITEM_TOOLTIP_LINE_SPACING;
     }
 
-    // REMASTER: The name of a Divine item (always the first line) shimmers.
+    // REMASTER: The "Divine" tier line (always the first line) shimmers.
     if (rarity_get(item_obj) == ITEM_RARITY_DIVINE) {
         intgame_shimmer_start(SHIMMER_SLOT_TOOLTIP,
             intgame_item_tooltip_window,
