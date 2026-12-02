@@ -240,6 +240,32 @@ static SDL_Surface* tig_window_hd_art_load(tig_art_id_t art_id)
     SDL_DestroySurface(loaded);
     if (converted != NULL) {
         SDL_SetSurfaceBlendMode(converted, SDL_BLENDMODE_BLEND);
+
+        // REMASTER: Dark interface theme, same recoloring as the palettes.
+        if (tig_art_interface_dark_get()
+            && tig_art_type(art_id) == TIG_ART_TYPE_INTERFACE
+            && SDL_LockSurface(converted)) {
+            int x;
+            int y;
+
+            for (y = 0; y < converted->h; y++) {
+                Uint32* row = (Uint32*)((Uint8*)converted->pixels + y * converted->pitch);
+                for (x = 0; x < converted->w; x++) {
+                    Uint32 pixel = row[x];
+                    int red = (int)((pixel >> 16) & 0xFF);
+                    int green = (int)((pixel >> 8) & 0xFF);
+                    int blue = (int)(pixel & 0xFF);
+
+                    if ((pixel >> 24) == 0) {
+                        continue;
+                    }
+
+                    tig_art_dark_rgb(&red, &green, &blue);
+                    row[x] = (pixel & 0xFF000000u) | ((Uint32)red << 16) | ((Uint32)green << 8) | (Uint32)blue;
+                }
+            }
+            SDL_UnlockSurface(converted);
+        }
     }
 
     return converted;
@@ -247,6 +273,13 @@ static SDL_Surface* tig_window_hd_art_load(tig_art_id_t art_id)
 
 static SDL_Surface* tig_window_hd_art_get(tig_art_id_t art_id)
 {
+    // REMASTER: Reload HD art after the interface theme changed.
+    static bool cached_dark;
+    if (cached_dark != tig_art_interface_dark_get()) {
+        cached_dark = tig_art_interface_dark_get();
+        tig_window_hd_art_cache_clear();
+    }
+
     unsigned int index = (art_id * 2654435761u) % TIG_WINDOW_HD_ART_CACHE_SIZE;
     unsigned int probe;
 

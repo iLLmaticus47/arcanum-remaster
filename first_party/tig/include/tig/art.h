@@ -425,6 +425,12 @@ int tig_art_touch(tig_art_id_t art_id);
 void sub_5022B0(TigArtBlitPaletteAdjustCallback callback);
 TigArtBlitPaletteAdjustCallback sub_5022C0(void);
 void sub_5022D0(void);
+
+// REMASTER: Dark interface theme: recolors interface art (browns become dark
+// greys; brass and vivid colors stay). Changing it rebuilds cached palettes.
+bool tig_art_interface_dark_get(void);
+void tig_art_interface_dark_set(bool dark);
+void tig_art_dark_rgb(int* red, int* green, int* blue);
 int tig_art_blit(TigArtBlitInfo* blit_info);
 int tig_art_path_get(tig_art_id_t art_id, char* path, size_t maxlen); // REMASTER
 int tig_art_type(tig_art_id_t art_id);

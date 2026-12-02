@@ -2638,6 +2638,140 @@ int tig_art_id_flags_get(tig_art_id_t art_id)
     }
 }
 
+// REMASTER: Dark interface theme ---------------------------------------------
+//
+// Recolors interface art when it is loaded: the warm browns of wood, leather
+// and parchment become dark neutral greys, while bright brass highlights and
+// vivid colors (health and fatigue bars, icons, buttons) stay as they are.
+// Applied to the palettes of TIG_ART_TYPE_INTERFACE art and to HD interface
+// art (see window.c).
+
+static bool tig_art_interface_dark;
+
+static float tig_art_dark_clamp(float value)
+{
+    return value < 0.0f ? 0.0f : (value > 1.0f ? 1.0f : value);
+}
+
+void tig_art_dark_rgb(int* red, int* green, int* blue)
+{
+    float r = *red / 255.0f;
+    float g = *green / 255.0f;
+    float b = *blue / 255.0f;
+    float max = SDL_max(r, SDL_max(g, b));
+    float min = SDL_min(r, SDL_min(g, b));
+    float delta = max - min;
+    float v = max;
+    float s = max > 0.0f ? delta / max : 0.0f;
+    float h = 0.0f;
+    float warm;
+    float brass;
+    float weight;
+    float c;
+    float x;
+    float m;
+    float rr = 0.0f;
+    float gg = 0.0f;
+    float bb = 0.0f;
+
+    if (delta > 0.0f) {
+        if (max == r) {
+            h = 60.0f * SDL_fmodf((g - b) / delta, 6.0f);
+        } else if (max == g) {
+            h = 60.0f * ((b - r) / delta + 2.0f);
+        } else {
+            h = 60.0f * ((r - g) / delta + 4.0f);
+        }
+        if (h < 0.0f) {
+            h += 360.0f;
+        }
+    }
+
+    // How "brown" the hue is (oranges and yellows, fading out at the edges).
+    if (h >= 8.0f && h <= 62.0f) {
+        warm = 1.0f;
+    } else if (h > 62.0f && h < 75.0f) {
+        warm = (75.0f - h) / 13.0f;
+    } else if (h > 0.0f && h < 8.0f) {
+        warm = h / 8.0f;
+    } else {
+        warm = 0.0f;
+    }
+
+    // Nearly grey pixels (wood grain, shadows) go along.
+    if (s < 0.08f) {
+        warm = SDL_max(warm, 0.6f);
+    }
+
+    // Bright, saturated brass keeps its shine; vivid colors stay.
+    brass = tig_art_dark_clamp((v - 0.45f) / 0.2f) * tig_art_dark_clamp((s - 0.3f) / 0.2f);
+    weight = warm * (1.0f - brass) * tig_art_dark_clamp(1.4f - s);
+
+    v += (v * 0.42f - v) * weight;
+    s += (s * 0.15f - s) * weight;
+
+    c = v * s;
+    x = c * (1.0f - SDL_fabsf(SDL_fmodf(h / 60.0f, 2.0f) - 1.0f));
+    m = v - c;
+
+    if (h < 60.0f) {
+        rr = c;
+        gg = x;
+    } else if (h < 120.0f) {
+        rr = x;
+        gg = c;
+    } else if (h < 180.0f) {
+        gg = c;
+        bb = x;
+    } else if (h < 240.0f) {
+        gg = x;
+        bb = c;
+    } else if (h < 300.0f) {
+        rr = x;
+        bb = c;
+    } else {
+        rr = c;
+        bb = x;
+    }
+
+    *red = (int)((rr + m) * 255.0f + 0.5f);
+    *green = (int)((gg + m) * 255.0f + 0.5f);
+    *blue = (int)((bb + m) * 255.0f + 0.5f);
+}
+
+bool tig_art_interface_dark_get(void)
+{
+    return tig_art_interface_dark;
+}
+
+void tig_art_interface_dark_set(bool dark)
+{
+    if (tig_art_interface_dark == dark) {
+        return;
+    }
+
+    tig_art_interface_dark = dark;
+
+    // Rebuild every cached palette (and the video buffers made from them).
+    sub_5022D0();
+}
+
+static void tig_art_dark_palette(TigPalette* palette)
+{
+    int index;
+
+    // Index 0 is the transparent color key.
+    for (index = 1; index < 256; index++) {
+        tig_color_t color = (tig_color_t)palette->colors[index];
+        int red = tig_color_get_red(color);
+        int green = tig_color_get_green(color);
+        int blue = tig_color_get_blue(color);
+
+        tig_art_dark_rgb(&red, &green, &blue);
+        palette->colors[index] = tig_color_make(red, green, blue);
+    }
+}
+
 // 0x505000
 void sub_505000(tig_art_id_t art_id, TigPalette* src_palette, TigPalette* dst_palette)
 {
@@ -2649,6 +2783,11 @@ void sub_505000(tig_art_id_t art_id, TigPalette* src_palette, TigPalette* dst_pa
         tig_palette_modify(&modify_info);
     } else {
         tig_palette_copy(dst_palette, src_palette);
+    }
+
+    // REMASTER: Dark interface theme.
+    if (tig_art_interface_dark && tig_art_type(art_id) == TIG_ART_TYPE_INTERFACE) {
+        tig_art_dark_palette(dst_palette);
     }
 }
 

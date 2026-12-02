@@ -66,6 +66,11 @@ static void options_ui_music_volume_get(int* value_ptr, bool* enabled_ptr);
 static void options_ui_music_volume_set(int value);
 static void options_ui_town_map_labels_get(int* value_ptr, bool* enabled_ptr);
 static void options_ui_town_map_labels_set(int value);
+static void options_ui_interface_theme_get(int* value_ptr, bool* enabled_ptr);
+static void options_ui_interface_theme_set(int value);
+
+// REMASTER: Values of the "Interface" control.
+static const char* const options_ui_interface_theme_names[] = { "Light", "Dark" };
 
 /**
  * 0x5CCD38
@@ -118,7 +123,7 @@ static OptionsUiControlInfo options_ui_tab_controls_meta[OPTIONS_UI_TAB_COUNT][M
         { true, CYCLIC_UI_CONTROL_NUMERIC_BAR, 0, "Float Speed", "", options_ui_float_speed_get, options_ui_float_speed_set },
         { true, CYCLIC_UI_CONTROL_MESSAGE_FILE, 0, "Combat Taunts", "mes\\OptionsOffOn.mes", options_ui_combat_taunts_get, options_ui_combat_taunts_set },
         { true, CYCLIC_UI_CONTROL_MESSAGE_FILE, 0, "Town Map Labels", "mes\\OptionsOffOn.mes", options_ui_town_map_labels_get, options_ui_town_map_labels_set }, // REMASTER
-        { false, 0, 0, "", "", NULL, NULL },
+        { true, CYCLIC_UI_CONTROL_TEXT_ARRAY, 0, "Interface", "", options_ui_interface_theme_get, options_ui_interface_theme_set }, // REMASTER
         { false, 0, 0, "", "", NULL, NULL },
     },
     {
@@ -231,6 +236,12 @@ void options_ui_start(OptionsUiTab tab, tig_window_handle_t window_handle, bool 
             options_ui_modlist_initialized = true;
         }
 
+        // REMASTER: "Interface" picks Light or Dark.
+        if (meta->getter == options_ui_interface_theme_get) {
+            control_info.text_array = options_ui_interface_theme_names;
+            control_info.text_array_size = SDL_arraysize(options_ui_interface_theme_names);
+        }
+
         // Set up control.
         control_info.type = meta->type;
         control_info.window_handle = window_handle;
@@ -241,6 +252,13 @@ void options_ui_start(OptionsUiTab tab, tig_window_handle_t window_handle, bool 
         control_info.title = mes_search(options_ui_mes_file, &mes_file_entry)
             ? mes_file_entry.str
             : NULL;
+
+        // REMASTER: Controls added by the remaster are titled here: their
+        // slots have no title in options_ui.mes, or an unused one (205 is
+        // "Dynamic Shadows").
+        if (tab == OPTIONS_UI_TAB_VIDEO && index >= 5) {
+            control_info.title = meta->debug_name;
+        }
 
         // Finish control set up.
         control_info.mes_file_path = meta->mes;
@@ -705,4 +723,17 @@ void options_ui_town_map_labels_get(int* value_ptr, bool* enabled_ptr)
 void options_ui_town_map_labels_set(int value)
 {
     settings_set_value(&settings, TOWN_MARKS_ENABLED_KEY, value ? 1 : 0);
+}
+
+// REMASTER: "Interface": Light (the original look) or Dark (see
+// `tig_art_interface_dark_set`).
+void options_ui_interface_theme_get(int* value_ptr, bool* enabled_ptr)
+{
+    *value_ptr = settings_get_value(&settings, INTERFACE_THEME_KEY) == 1 ? 1 : 0;
+    *enabled_ptr = true;
+}
+
+void options_ui_interface_theme_set(int value)
+{
+    settings_set_value(&settings, INTERFACE_THEME_KEY, value ? 1 : 0);
 }

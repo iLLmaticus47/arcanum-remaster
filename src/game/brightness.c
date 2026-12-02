@@ -3,6 +3,7 @@
 #include "game/gamelib.h"
 
 static void brightness_changed(void);
+static void interface_theme_changed(void);
 
 /**
  * Called when the game is initialized.
@@ -16,6 +17,10 @@ bool brightness_init(GameInitInfo* init_info)
     // Register `brightness` setting and initialize it.
     settings_register(&settings, BRIGHTNESS_KEY, "0", brightness_changed);
     brightness_changed();
+
+    // REMASTER: Interface theme (0 = light, the original; 1 = dark).
+    settings_register(&settings, INTERFACE_THEME_KEY, "0", interface_theme_changed);
+    interface_theme_changed();
 
     return true;
 }
@@ -64,4 +69,10 @@ void brightness_changed(void)
 
         changing = false;
     }
+}
+
+// REMASTER: Called when the `interface theme` setting is changed.
+void interface_theme_changed(void)
+{
+    tig_art_interface_dark_set(settings_get_value(&settings, INTERFACE_THEME_KEY) == 1);
 }

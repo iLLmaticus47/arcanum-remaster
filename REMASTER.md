@@ -127,6 +127,13 @@ source (32-bit).
   that cannot be found leaves no stray waypoints behind.
   The route is walked one waypoint at a time (also with Always Run); another order or combat
   ends it.
+- Interface theme: Options > Video > Interface: Light (original) or Dark. Dark recolors the
+  interface art as it is loaded (`art.c` `tig_art_interface_dark_set`): the browns of wood,
+  leather and parchment become dark greys; bright brass, the health and fatigue bars, icons and
+  buttons keep their colors. HD interface art is recolored the same way. Items, portraits and the
+  world are not touched. Stored in `arcanum.cfg` as `interface theme` (0 light, 1 dark).
+- Options > Video: the remaster's own controls are titled in code (slot 205 of `options_ui.mes`,
+  used by "Town Map Labels", still says "Dynamic Shadows").
 - Test mode `-roundtrip:<dst slot>:<save>`: loads a save, writes it back and exits.
 - Developer switch `-autoload:<save>` (must be last): loads a save straight from the main menu.
 
