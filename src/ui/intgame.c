@@ -8031,6 +8031,7 @@ static int intgame_item_tooltip_details(int64_t pc_obj, int64_t item_obj, int ob
     }
 
     // What using it does (potions, drugs, food...), from its use script.
+    int use_lines = 0;
     if (!unidentified) {
         char effects[6][SCRIPT_DESCRIBE_LINE];
         int num_effects = script_describe_item_use(item_obj, effects, 6);
@@ -8038,23 +8039,50 @@ static int intgame_item_tooltip_details(int64_t pc_obj, int64_t item_obj, int ob
         for (index = 0; index < num_effects; index++) {
             cnt = intgame_item_tooltip_add(lines, cnt, max, intgame_flare12_white_font, "%s", effects[index]);
         }
+        use_lines += num_effects;
     }
 
     // Effects: food and potions always, magickal items once identified.
+    // REMASTER: food and drugs (tech drugs have no use script) spell out what
+    // their magictech does: healing, stat changes, how long it lasts.
     if (!unidentified && obj_type != OBJ_TYPE_SCROLL) {
         for (index = 0; index < 5; index++) {
             int spell = obj_field_int32_get(item_obj, OBJ_F_ITEM_SPELL_1 + index);
+            int magictech;
             char* name;
 
             if (spell == 10000 || spell < 0) {
                 break;
             }
 
-            name = magictech_spell_name(mt_item_spell_to_magictech_spell(spell));
+            magictech = mt_item_spell_to_magictech_spell(spell);
+
+            if (obj_type == OBJ_TYPE_FOOD) {
+                char effects[6][SCRIPT_DESCRIBE_LINE];
+                int num_effects = magictech_describe_item_use(magictech, pc_obj, effects, 6);
+                int effect_index;
+
+                for (effect_index = 0; effect_index < num_effects; effect_index++) {
+                    cnt = intgame_item_tooltip_add(lines, cnt, max, intgame_flare12_white_font, "%s", effects[effect_index]);
+                }
+                use_lines += num_effects;
+                if (num_effects > 0) {
+                    continue;
+                }
+            }
+
+            name = magictech_spell_name(magictech);
             if (name != NULL && name[0] != '\0') {
                 cnt = intgame_item_tooltip_add(lines, cnt, max, intgame_flare12_white_font, "Effect: %s", name);
+                use_lines++;
             }
         }
+    }
+
+    // REMASTER: some "food" is only a crafting ingredient (Famous Blood Pills,
+    // Spirit of Camphor): using it does nothing, so say so.
+    if (obj_type == OBJ_TYPE_FOOD && !unidentified && use_lines == 0) {
+        cnt = intgame_item_tooltip_add(lines, cnt, max, intgame_flare12_gray_font, "No effect when used");
     }
 
     if (unidentified) {

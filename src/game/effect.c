@@ -1036,6 +1036,10 @@ static void effect_describe_change(char* buffer, size_t maxlen, const char* name
 {
     char part[96];
 
+    if (name == NULL || name[0] == '\0') {
+        return;
+    }
+
     switch (op) {
     case EFFECT_OPERATOR_ADD:
         snprintf(part, sizeof(part), "%s %+d", name, param);

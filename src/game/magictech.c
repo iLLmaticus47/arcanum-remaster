@@ -1532,6 +1532,210 @@ MagicTechDurationInfo* magictech_get_duration(int magictech)
     return &(magictech_spells[magictech].duration);
 }
 
+// REMASTER: What drinking or using an item with this magictech does (item
+// tooltips): healing, damage and effects of its Begin and Maintain
+// components, read from Rules\SpellList.mes, plus how long it lasts for the
+// user. Tech drugs carry no use script; this is their only description.
+static int magictech_describe_add(char lines[][SCRIPT_DESCRIBE_LINE], int cnt, int max, const char* text)
+{
+    int index;
+
+    if (text[0] == '\0' || cnt >= max) {
+        return cnt;
+    }
+
+    for (index = 0; index < cnt; index++) {
+        if (strcmp(lines[index], text) == 0) {
+            return cnt;
+        }
+    }
+
+    SDL_strlcpy(lines[cnt], text, SCRIPT_DESCRIBE_LINE);
+    return cnt + 1;
+}
+
+// Game seconds as "4 h 24 min", "13 min" or "32 s".
+static void magictech_describe_time(int seconds, char* buffer, size_t size)
+{
+    int hours = seconds / 3600;
+    int minutes = (seconds % 3600) / 60;
+
+    if (hours > 0 && minutes > 0) {
+        snprintf(buffer, size, "%d h %d min", hours, minutes);
+    } else if (hours > 0) {
+        snprintf(buffer, size, "%d h", hours);
+    } else if (minutes > 0) {
+        snprintf(buffer, size, "%d min", minutes);
+    } else {
+        snprintf(buffer, size, "%d s", seconds);
+    }
+}
+
+// Heal or damage amount: "20", "15-50", "1-8 (by aptitude)".
+static void magictech_describe_amount(int min, int max, unsigned int flags, char* buffer, size_t size)
+{
+    if (min == max) {
+        snprintf(buffer, size, "%d", min);
+    } else {
+        snprintf(buffer, size, "%d-%d", min, max);
+    }
+
+    if ((flags & CDF_SCALE) != 0 && min != max) {
+        SDL_strlcat(buffer, " (by aptitude)", size);
+    }
+}
+
+static void magictech_describe_component(MagicTechComponentInfo* component, char* text, size_t size)
+{
+    char amount[48];
+    char effect[SCRIPT_DESCRIBE_LINE];
+    const char* what;
+
+    text[0] = '\0';
+
+    switch (component->type) {
+    case MTC_HEAL:
+        if ((component->data.heal.damage_flags & CDF_FULL) != 0) {
+            snprintf(text, size, "Heals fully");
+        } else if (component->data.heal.damage_max > 0) {
+            magictech_describe_amount(component->data.heal.damage_min, component->data.heal.damage_max, component->data.heal.damage_flags, amount, sizeof(amount));
+            // Same choice as MTComponentHeal_ProcFunc: anything but poison
+            // and fatigue heals hit points.
+            if (component->data.heal.damage_type == DAMAGE_TYPE_POISON) {
+                if (component->data.heal.damage_max >= 1000) {
+                    snprintf(text, size, "Cures all poison");
+                } else {
+                    snprintf(text, size, "Cures %s poison", amount);
+                }
+            } else if (component->data.heal.damage_type == DAMAGE_TYPE_FATIGUE) {
+                snprintf(text, size, "Restores %s fatigue", amount);
+            } else {
+                snprintf(text, size, "Heals %s hit %s", amount,
+                    component->data.heal.damage_max == 1 ? "point" : "points");
+            }
+        }
+
+        if ((component->data.heal.damage_flags & (CDF_SCAR | CDF_BLIND | CDF_CRIPPLE_ARM | CDF_CRIPPLE_LEG)) != 0) {
+            SDL_strlcat(text, text[0] != '\0' ? ", mends injuries" : "Mends injuries", size);
+        }
+        break;
+    case MTC_DAMAGE:
+        switch (component->data.damage.damage_type) {
+        case DAMAGE_TYPE_POISON:
+            what = "poison";
+            break;
+        case DAMAGE_TYPE_ELECTRICAL:
+            what = "electrical damage";
+            break;
+        case DAMAGE_TYPE_FIRE:
+            what = "fire damage";
+            break;
+        case DAMAGE_TYPE_FATIGUE:
+            what = "fatigue damage";
+            break;
+        default:
+            what = "damage";
+            break;
+        }
+
+        if ((component->data.damage.damage_flags & CDF_FULL) != 0) {
+            snprintf(text, size, component->data.damage.damage_type == DAMAGE_TYPE_FATIGUE ? "Knocks out" : "Full %s", what);
+        } else if (component->data.damage.damage_max > 0) {
+            magictech_describe_amount(component->data.damage.damage_min, component->data.damage.damage_max, component->data.damage.damage_flags, amount, sizeof(amount));
+            if (component->data.damage.damage_type == DAMAGE_TYPE_POISON) {
+                snprintf(text, size, "Poisons %s", amount);
+            } else {
+                snprintf(text, size, "Deals %s %s", amount, what);
+            }
+        }
+        break;
+    case MTC_EFFECT:
+        // Only effects it adds; the End action takes them away again.
+        if (component->data.effect.add_remove == 1) {
+            effect_describe(component->data.effect.num, component->data.effect.count > 0 ? component->data.effect.count : 1, effect, sizeof(effect));
+            if (effect[0] != '\0') {
+                snprintf(text, size, "%s", effect);
+            }
+        }
+        break;
+    default:
+        break;
+    }
+}
+
+int magictech_describe_item_use(int magictech, int64_t user_obj, char lines[][SCRIPT_DESCRIBE_LINE], int max)
+{
+    MagicTechInfo* info;
+    MagicTechComponentList* list;
+    char text[SCRIPT_DESCRIBE_LINE];
+    char line[SCRIPT_DESCRIBE_LINE];
+    char time[32];
+    int cnt = 0;
+    int index;
+    bool lasting = false;
+    int seconds = 0;
+
+    if (magictech_spells == NULL || magictech < 0 || magictech >= MT_SPELL_COUNT) {
+        return 0;
+    }
+
+    info = &(magictech_spells[magictech]);
+
+    // Duration as magictech_process computes it: the period (at least one
+    // second), plus (level - user's stat) times the modifier, in seconds that
+    // pass eight times faster in game time.
+    if (info->duration.period != 0 || info->duration.stat != -1) {
+        seconds = info->duration.period != 0 ? info->duration.period : 1;
+        if (info->duration.stat > -1 && user_obj != OBJ_HANDLE_NULL) {
+            int level = info->duration.level - stat_level_get(user_obj, info->duration.stat);
+            if (level > 0) {
+                seconds += level * info->duration.modifier;
+            }
+        }
+        seconds *= 8;
+    }
+
+    list = &(info->components[MAGICTECH_ACTION_BEGIN]);
+    for (index = 0; index < list->cnt; index++) {
+        MagicTechComponentInfo* component = &(list->entries[index]);
+
+        magictech_describe_component(component, text, sizeof(text));
+        if (text[0] != '\0') {
+            if (component->type == MTC_EFFECT) {
+                lasting = true;
+            }
+            cnt = magictech_describe_add(lines, cnt, max, text);
+        }
+    }
+
+    // Maintain components repeat every period, DurationTriggerCount times.
+    list = &(info->components[MAGICTECH_ACTION_MAINTAIN]);
+    if (info->maintenance.period == 0 && info->duration_trigger_count > 0 && seconds > 0) {
+        for (index = 0; index < list->cnt; index++) {
+            magictech_describe_component(&(list->entries[index]), text, sizeof(text));
+            if (text[0] != '\0') {
+                magictech_describe_time(seconds, time, sizeof(time));
+                snprintf(line, sizeof(line), "Then %s every %s, %d times", text, time, info->duration_trigger_count);
+                // Lower-case the verb after "Then".
+                line[5] = (char)SDL_tolower((unsigned char)line[5]);
+                cnt = magictech_describe_add(lines, cnt, max, line);
+            }
+        }
+    }
+
+    if (lasting && seconds > 0 && info->duration_trigger_count == 0) {
+        magictech_describe_time(seconds, time, sizeof(time));
+        if (info->duration.stat > -1) {
+            snprintf(line, sizeof(line), "Lasts %s for you (longer with lower %s)", time, stat_name(info->duration.stat));
+        } else {
+            snprintf(line, sizeof(line), "Lasts %s", time);
+        }
+        cnt = magictech_describe_add(lines, cnt, max, line);
+    }
+
+    return cnt;
+}
+
 // 0x450420
 bool sub_450420(int64_t obj, int cost, bool a3, int magictech)
 {

@@ -352,6 +352,9 @@ bool magictech_is_aggressive(int magictech);
 bool sub_4503A0(int magictech);
 MagicTechMaintenanceInfo* magictech_get_maintenance(int magictech);
 MagicTechDurationInfo* magictech_get_duration(int magictech);
+
+// REMASTER: Item tooltip lines for what using an item with this magictech does.
+int magictech_describe_item_use(int magictech, int64_t user_obj, char lines[][128], int max);
 bool sub_450420(int64_t obj, int cost, bool a3, int magictech);
 void sub_4507B0(int64_t obj, int magictech);
 bool magictech_can_charge_spell_fatigue(int64_t obj, int magictech);

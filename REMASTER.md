@@ -69,6 +69,11 @@ source (32-bit).
   - potions and other usable items: what using them does, read from their own use script
     (healing, fatigue, poison, effects such as "Strength +2", permanent stat changes,
     spells); magickal items also list what they do while worn, once identified;
+  - drugs and other food without a use script (most tech drugs): what their magictech
+    does, read from `Rules\SpellList.mes` (healing, fatigue, poison, stat and skill changes,
+    healing over time such as "Then heals 1 hit point every 32 s, 24 times") and how long it
+    lasts for you: elixirs last longer the lower your Constitution. Pure ingredients such as
+    Famous Blood Pills say "No effect when used";
   - scrolls: the spell; ammunition: kind and quantity; tools: skill bonus and uses left;
   - schematic components: "Crafting: <disciplines>" from the game's schematics;
   - condition, weight and magickal or technological complexity;
