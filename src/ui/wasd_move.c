@@ -21,9 +21,11 @@
 // that makes the game look for a new path, stop the walk and turn on the
 // spot, which feels sluggish. Instead the first key press starts an ordinary
 // walk, and from then on the steps still ahead in that walk's path are
-// rewritten every frame to go the way the keys point. The engine reads the
-// next step only when the character reaches a tile, so the character turns
-// there without stopping, like on any curved path.
+// rewritten every frame to go the way the keys point. When the keys point
+// another way than the step being walked, that step is turned at once, in the
+// middle (`wasd_move_turn`), and the character is eased onto the new line over
+// a few frames (`wasd_move_straighten`). The view glides after the character
+// on a damped spring (`wasd_move_camera`).
 
 // How many steps ahead of the current one the path is kept.
 #define WASD_MOVE_LOOKAHEAD 4
@@ -41,10 +43,23 @@ static const int wasd_move_rotations[3][3] = {
     { 5, 4, 3 },
 };
 
-// The view follows the character with this lag (ms) ...
-#define WASD_MOVE_CAMERA_LAG 90.0
+// Screen offset (pixels) from a tile's centre to the centre of the tile the
+// step towards each rotation ends on.
+static const int wasd_move_step_x[8] = { 0, 40, 80, 40, 0, -40, -80, -40 };
+static const int wasd_move_step_y[8] = { -40, -20, 0, 20, 40, 20, 0, -20 };
+
+// After a turn in the middle of a step, the sideways part of the character's
+// offset is taken away over about this long (ms), so it lines up with the new
+// way without a jump.
+#define WASD_MOVE_STRAIGHTEN_TIME 35.0
+
+// The view glides after the character like a damped spring: it gets there in
+// about this long (s) ...
+#define WASD_MOVE_CAMERA_SMOOTH 0.28
+// ... never faster than this (pixels per second) ...
+#define WASD_MOVE_CAMERA_MAX_SPEED 2400.0
 // ... and keeps following this long (ms) after the keys are let go.
-#define WASD_MOVE_CAMERA_SETTLE 1200
+#define WASD_MOVE_CAMERA_SETTLE 1500
 
 // A walk that has not moved for this long (ms) while the keys are held is
 // waiting for something (someone in the way): it is restarted.
@@ -61,9 +76,23 @@ static int wasd_move_slide;
 // Since when the character, while the keys are held, has had no walk going.
 static Uint64 wasd_move_idle_since;
 
-// Camera: last frame's time and until when to keep following.
-static Uint64 wasd_move_camera_tick;
+// The tile and way of the last turn made in the middle of a step, while its
+// sideways offset is still being taken away.
+static bool wasd_move_straightening;
+static int64_t wasd_move_turn_loc;
+static int wasd_move_turn_rot;
+
+// Last frame's time and how long it took (ms).
+static Uint64 wasd_move_tick;
+static Uint64 wasd_move_elapsed;
+
+// Camera: until when to keep following, the spring's speed (pixels per
+// second) and the parts of a pixel not scrolled yet.
 static Uint64 wasd_move_follow_until;
+static double wasd_move_camera_vx;
+static double wasd_move_camera_vy;
+static double wasd_move_camera_rest_x;
+static double wasd_move_camera_rest_y;
 
 void wasd_move_init(void)
 {
@@ -281,6 +310,136 @@ static void wasd_move_release(int64_t pc_obj)
     }
 }
 
+// Turns the character towards `rot` at once, in the middle of its step. The
+// engine walks a step in two halves: out from the tile the character stands
+// on (its offset grows away from the tile's centre) and, once the character
+// is over the next tile, in to that tile's centre. Either way the step being
+// walked is changed into a step from the tile the character is over now,
+// towards `rot`, and its offset is kept: the engine moves it on along the new
+// way, and `wasd_move_straighten` takes the sideways part away.
+static bool wasd_move_turn(int64_t pc_obj, AnimRunInfo* run_info, int rot)
+{
+    int64_t loc;
+    int64_t next;
+    tig_art_id_t art_id;
+    ObjectList traps;
+    bool trap;
+
+    if ((obj_field_int32_get(pc_obj, OBJ_F_SPELL_FLAGS) & OSF_FLOATING) != 0) {
+        return false;
+    }
+
+    loc = obj_field_int64_get(pc_obj, OBJ_F_LOCATION);
+    if (!location_in_dir(loc, rot, &next)) {
+        return false;
+    }
+
+    // Bit 0x02: the character is over the step's tile and has not reached
+    // its centre. The engine springs traps and slips there only once the
+    // centre is reached, so on such a tile the step is finished first.
+    if ((run_info->path.flags & 0x02) != 0) {
+        if (tile_is_slippery(loc)) {
+            return false;
+        }
+
+        object_list_location(loc, OBJ_TM_TRAP, &traps);
+        trap = traps.head != NULL;
+        object_list_destroy(&traps);
+        if (trap) {
+            return false;
+        }
+    }
+
+    run_info->path.rotations[run_info->path.curr] = (int8_t)rot;
+    run_info->path.flags &= ~0x02;
+
+    // A diagonal step (even rotation) crosses a corner and remembers where
+    // it ends.
+    run_info->extra_target_tile = (rot & 1) != 0 ? 0 : next;
+
+    // The same frame of the walk, facing the new way.
+    art_id = obj_field_int32_get(pc_obj, OBJ_F_CURRENT_AID);
+    object_set_current_aid(pc_obj, tig_art_id_rotation_set(art_id, rot));
+
+    wasd_move_straightening = true;
+    wasd_move_turn_loc = loc;
+    wasd_move_turn_rot = rot;
+
+    return true;
+}
+
+// After a turn in the middle of a step, moves the character a little towards
+// the line from the centre of the tile it turned on along the new way, every
+// frame, until it is on it (or turns again). The tiles it then walks over lie
+// on that line, so this goes on over them if the step ends first.
+static void wasd_move_straighten(int64_t pc_obj)
+{
+    AnimRunInfo* run_info;
+    bool run;
+    int offset_x;
+    int offset_y;
+    int64_t x;
+    int64_t y;
+    int64_t anchor_x;
+    int64_t anchor_y;
+    double px;
+    double py;
+    int vx;
+    int vy;
+    double along;
+    double side_x;
+    double side_y;
+    double fraction;
+    int move_x;
+    int move_y;
+
+    if (!wasd_move_straightening) {
+        return;
+    }
+
+    run_info = wasd_move_current_walk(pc_obj, &run);
+    if (run_info == NULL
+        || run_info->path.rotations[run_info->path.curr] != wasd_move_turn_rot) {
+        wasd_move_straightening = false;
+        return;
+    }
+
+    // Where the character's feet are, from the centre of the tile it
+    // turned on (both on the screen, so the view scrolling does not count).
+    offset_x = obj_field_int32_get(pc_obj, OBJ_F_OFFSET_X);
+    offset_y = obj_field_int32_get(pc_obj, OBJ_F_OFFSET_Y);
+    location_xy(obj_field_int64_get(pc_obj, OBJ_F_LOCATION), &x, &y);
+    location_xy(wasd_move_turn_loc, &anchor_x, &anchor_y);
+    px = (double)(x - anchor_x + offset_x);
+    py = (double)(y - anchor_y + offset_y);
+
+    vx = wasd_move_step_x[wasd_move_turn_rot];
+    vy = wasd_move_step_y[wasd_move_turn_rot];
+
+    along = (px * vx + py * vy) / (double)(vx * vx + vy * vy);
+    side_x = px - along * vx;
+    side_y = py - along * vy;
+
+    fraction = 1.0 - SDL_exp(-(double)wasd_move_elapsed / WASD_MOVE_STRAIGHTEN_TIME);
+    move_x = (int)(side_x * fraction);
+    move_y = (int)(side_y * fraction);
+
+    // At least a pixel at a time, but never past the line.
+    if (move_x == 0 && SDL_fabs(side_x) >= 1.0) {
+        move_x = side_x > 0 ? 1 : -1;
+    }
+    if (move_y == 0 && SDL_fabs(side_y) >= 1.0) {
+        move_y = side_y > 0 ? 1 : -1;
+    }
+
+    if (move_x == 0 && move_y == 0) {
+        wasd_move_straightening = false;
+        return;
+    }
+
+    object_set_offset(pc_obj, offset_x - move_x, offset_y - move_y);
+}
+
 static void wasd_move_update(int64_t pc_obj)
 {
     int dx;
@@ -343,6 +502,15 @@ static void wasd_move_update(int64_t pc_obj)
     if (run_info != NULL
         && walk_run == run
         && run_info->path.curr < WASD_MOVE_PATH_LIMIT) {
+        int turn_rot = rot;
+
+        // The keys point another way than the step being walked: turn now,
+        // not once the step is done.
+        if (wasd_move_choose(pc_obj, obj_field_int64_get(pc_obj, OBJ_F_LOCATION), &turn_rot, &end) > 0
+            && turn_rot != run_info->path.rotations[run_info->path.curr]) {
+            wasd_move_turn(pc_obj, run_info, turn_rot);
+        }
+
         from = wasd_move_step_end(pc_obj, run_info);
         steps = wasd_move_choose(pc_obj, from, &rot, &end);
         wasd_move_steer(run_info, rot, steps, end);
@@ -386,43 +554,82 @@ static void wasd_move_update(int64_t pc_obj)
     wasd_move_active = true;
 }
 
-// Glides the view so the character stays in the middle of the screen while
-// walking with the keys (and a moment after, until it settles).
+// One axis of the camera spring (critically damped, as in the usual "smooth
+// damp"): `gap` is how far the view is from where it should be. Returns how
+// far to move it this frame and updates the speed `*v_ptr`.
+static double wasd_move_camera_spring(double gap, double* v_ptr, double seconds)
+{
+    double omega = 2.0 / WASD_MOVE_CAMERA_SMOOTH;
+    double x = omega * seconds;
+    double decay = 1.0 / (1.0 + x + 0.48 * x * x + 0.235 * x * x * x);
+    double change = -gap;
+    double max_change = WASD_MOVE_CAMERA_MAX_SPEED * WASD_MOVE_CAMERA_SMOOTH;
+    double temp;
+    double move;
+
+    if (change > max_change) {
+        change = max_change;
+    } else if (change < -max_change) {
+        change = -max_change;
+    }
+
+    temp = (*v_ptr + omega * change) * seconds;
+    *v_ptr = (*v_ptr - omega * temp) * decay;
+    move = -change + (change + temp) * decay;
+
+    // Do not swing past the target.
+    if ((gap > 0.0) == (move > gap)) {
+        *v_ptr = 0.0;
+        move = gap;
+    }
+
+    return move;
+}
+
+// Glides the view after the character while walking with the keys (and a
+// moment after, until it settles), so it stays near the middle of the screen.
 static void wasd_move_camera(int64_t pc_obj)
 {
     Uint64 now = SDL_GetTicks();
-    Uint64 elapsed = now - wasd_move_camera_tick;
+    double seconds;
     int64_t dx;
     int64_t dy;
+    double move_x;
+    double move_y;
     int64_t step_x;
     int64_t step_y;
-    double fraction;
-
-    wasd_move_camera_tick = now;
 
     if (now >= wasd_move_follow_until) {
+        wasd_move_camera_vx = 0.0;
+        wasd_move_camera_vy = 0.0;
+        wasd_move_camera_rest_x = 0.0;
+        wasd_move_camera_rest_y = 0.0;
         return;
     }
 
-    if (elapsed > 100) {
-        elapsed = 100;
+    seconds = (double)wasd_move_elapsed / 1000.0;
+    if (seconds <= 0.0) {
+        return;
+    }
+    if (seconds > 0.1) {
+        seconds = 0.1;
     }
 
-    // How far the view must move to put the character's feet in the middle.
+    // How far the view must move to put the character's feet in the middle
+    // (less the parts of a pixel it has moved already).
     location_calc_dist_from_screen_center(obj_field_int64_get(pc_obj, OBJ_F_LOCATION), &dx, &dy);
     dx -= obj_field_int32_get(pc_obj, OBJ_F_OFFSET_X);
     dy -= obj_field_int32_get(pc_obj, OBJ_F_OFFSET_Y);
 
-    // Close a share of the gap every frame (the same speed at any frame rate).
-    fraction = 1.0 - SDL_exp(-(double)elapsed / WASD_MOVE_CAMERA_LAG);
-    step_x = (int64_t)((double)dx * fraction);
-    step_y = (int64_t)((double)dy * fraction);
-    if (step_x == 0 && dx != 0) {
-        step_x = dx > 0 ? 1 : -1;
-    }
-    if (step_y == 0 && dy != 0) {
-        step_y = dy > 0 ? 1 : -1;
-    }
+    move_x = wasd_move_camera_rest_x
+        + wasd_move_camera_spring((double)dx - wasd_move_camera_rest_x, &wasd_move_camera_vx, seconds);
+    move_y = wasd_move_camera_rest_y
+        + wasd_move_camera_spring((double)dy - wasd_move_camera_rest_y, &wasd_move_camera_vy, seconds);
+
+    step_x = (int64_t)move_x;
+    step_y = (int64_t)move_y;
+    wasd_move_camera_rest_x = move_x - (double)step_x;
+    wasd_move_camera_rest_y = move_y - (double)step_y;
 
     scroll_view_by(step_x, step_y);
 }
@@ -430,6 +637,14 @@ static void wasd_move_camera(int64_t pc_obj)
 void wasd_move_ping(void)
 {
     int64_t pc_obj;
+    Uint64 now;
+
+    now = SDL_GetTicks();
+    wasd_move_elapsed = now - wasd_move_tick;
+    wasd_move_tick = now;
+    if (wasd_move_elapsed > 100) {
+        wasd_move_elapsed = 100;
+    }
 
     pc_obj = player_get_local_pc_obj();
     if (pc_obj == OBJ_HANDLE_NULL || critter_is_dead(pc_obj)) {
@@ -438,6 +653,7 @@ void wasd_move_ping(void)
     }
 
     wasd_move_update(pc_obj);
+    wasd_move_straighten(pc_obj);
 
     if (wasd_move_active) {
         wasd_move_follow_until = SDL_GetTicks() + WASD_MOVE_CAMERA_SETTLE;

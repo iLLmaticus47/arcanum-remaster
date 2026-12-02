@@ -135,11 +135,15 @@ source (32-bit).
 - WASD movement (`ui/wasd_move.c`): holding W, A, S or D walks the character up, left, down
   or right on screen; two keys give the diagonals, Shift runs (as does Always Run). The first
   press starts an ordinary walk; after that the steps still ahead in its path are rewritten
-  every frame to follow the keys (4 steps ahead), so the character turns on the next tile
-  without stopping, re-pathing or turning on the spot. A blocked direction slides along the
+  every frame to follow the keys (4 steps ahead), without stopping, re-pathing or turning on
+  the spot. A new direction turns the character at once, in the middle of its step: the step
+  being walked becomes a step from the tile it is over now, the walk frame keeps going facing
+  the new way, and the sideways part of its offset is eased away over a few frames (no jump).
+  On a tile with a trap or a slippery floor the step is finished first, so those still trigger;
+  floating characters also finish the step. A blocked direction slides along the
   obstacle, always to the same side. Tiles with other people (followers) count as blocked, since
   walking into them makes the engine wait a second; a walk that still waits more than 250 ms is
-  restarted. Letting go stops on the tile the current step ends on. The view glides after the character (`scroll_view_by`). Not in turn-based combat,
+  restarted. Letting go stops on the tile the current step ends on. The view glides after the character on a critically damped spring (about 0.28 s to catch up, sub-pixel steps carried over; `scroll_view_by`). Not in turn-based combat,
   dialogs, the world map or while typing, nor with Ctrl or Alt held. While it is on, W (world
   map), A (repeat hotkey) and S (sleep) shortcuts are taken over; their buttons still work.
   Options > Video > "WASD Movement" (on by default; `wasd movement` in `arcanum.cfg`).
