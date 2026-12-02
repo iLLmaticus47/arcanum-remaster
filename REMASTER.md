@@ -30,6 +30,9 @@ source (32-bit).
   array left uninitialized (`wmap_rnd_save`). Saves now match the original game byte for byte.
 - Fix: duplicated buttons on the bottom bar after the main menu was opened (load, Esc menu).
   `tig_window_move` moved a window but not its buttons, and only redrew hidden windows.
+- Fix: `object_list_all_followers` never moved on while copying a follower's own followers
+  into the list, so a party where a follower leads followers of its own would hang the game
+  (sleeping, combat, AI and other callers). `object_list_team` already did it right.
 - Sharper image when the game is stretched to the screen: pixel-art scaling instead of
   linear filtering, so the bitmap fonts stay readable at non-integer factors (e.g. 1.5x).
 - Interface scaling: the world and the interface are drawn on separate layers, each stretched

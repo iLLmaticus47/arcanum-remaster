@@ -3678,6 +3678,10 @@ void object_list_all_followers(int64_t obj, ObjectList* objects)
 
             *parent_ptr = new_node;
             parent_ptr = &((*parent_ptr)->next);
+
+            // REMASTER: Move on to the next one. The loop never advanced, so
+            // a follower with followers of its own made it run forever.
+            tmp_node = tmp_node->next;
         }
 
         object_list_destroy(&tmp_list);
