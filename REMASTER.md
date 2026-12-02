@@ -141,9 +141,13 @@ source (32-bit).
   the new way, and the sideways part of its offset is eased away over a few frames (no jump).
   On a tile with a trap or a slippery floor the step is finished first, so those still trigger;
   floating characters also finish the step. A blocked direction slides along the
-  obstacle, always to the same side. Tiles with other people (followers) count as blocked, since
-  walking into them makes the engine wait a second; a walk that still waits more than 250 ms is
-  restarted. Letting go stops on the tile the current step ends on. The view glides after the character on a critically damped spring (about 0.28 s to catch up, sub-pixel steps carried over; `scroll_view_by`). Not in turn-based combat,
+  obstacle, always to the same side: half a turn aside first, a quarter turn if that is closed
+  too (pushing into a corner or a blob of scenery). Tiles with passers-by count as blocked, since
+  walking into them makes the engine wait a second. The character's own followers do not: the
+  ones on the next few tiles of the way are asked to step aside (`anim_goal_please_move`, a few
+  times a second), so a party crowding round the character no longer boxes it in. If a walk
+  still waits more than 250 ms, or cannot be started for that long, followers count as blocked
+  for 1.5 s and the character goes round them. Letting go stops on the tile the current step ends on. The view glides after the character on a critically damped spring (about 0.28 s to catch up, sub-pixel steps carried over; `scroll_view_by`). Not in turn-based combat,
   dialogs, the world map or while typing, nor with Ctrl or Alt held. While it is on, W (world
   map), A (repeat hotkey) and S (sleep) shortcuts are taken over; their buttons still work.
   Options > Video > "WASD Movement" (on by default; `wasd movement` in `arcanum.cfg`).

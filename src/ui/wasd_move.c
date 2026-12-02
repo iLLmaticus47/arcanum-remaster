@@ -1,5 +1,6 @@
 #include "ui/wasd_move.h"
 
+
 #include "game/anim.h"
 #include "game/combat.h"
 #include "game/critter.h"
@@ -65,6 +66,9 @@ static const int wasd_move_step_y[8] = { -40, -20, 0, 20, 40, 20, 0, -20 };
 // waiting for something (someone in the way): it is restarted.
 #define WASD_MOVE_STUCK_MS 250
 
+// How long (ms) followers count as in the way after one did not step aside.
+#define WASD_MOVE_FOLLOWERS_BLOCK_MS 1500
+
 // Whether the last frame had a WASD walk going.
 static bool wasd_move_active;
 
@@ -75,6 +79,9 @@ static int wasd_move_slide;
 
 // Since when the character, while the keys are held, has had no walk going.
 static Uint64 wasd_move_idle_since;
+
+// Since when starting a walk has failed (0: it has not).
+static Uint64 wasd_move_fail_since;
 
 // The tile and way of the last turn made in the middle of a step, while its
 // sideways offset is still being taken away.
@@ -117,18 +124,32 @@ bool wasd_move_owns_key(SDL_Scancode scancode)
         || scancode == SDL_SCANCODE_D;
 }
 
-// Whether someone else (a follower, a passer-by) stands on `loc`. Walking into
-// them makes the engine wait a second for them to move, so such tiles are
-// walked around instead.
+// Whether the character's own followers count as in the way. They do not:
+// they are asked to step aside (`wasd_move_clear_way`). If one does not, and
+// the walk gets stuck on it, they count as in the way for a moment, and the
+// character goes round them.
+static Uint64 wasd_move_followers_block_until;
+
+static bool wasd_move_followers_block(void)
+{
+    return SDL_GetTicks() < wasd_move_followers_block_until;
+}
+
+// Whether someone else stands on `loc` (a passer-by, or a follower when they
+// count). Walking into them makes the engine wait a second for them to move,
+// so such tiles are walked around instead.
 static bool wasd_move_occupied(int64_t pc_obj, int64_t loc)
 {
     ObjectList objects;
     ObjectNode* node;
     bool occupied = false;
+    bool followers_block = wasd_move_followers_block();
 
     object_list_location(loc, OBJ_TM_CRITTER, &objects);
     for (node = objects.head; node != NULL; node = node->next) {
-        if (node->obj != pc_obj && !critter_is_dead(node->obj)) {
+        if (node->obj != pc_obj
+            && !critter_is_dead(node->obj)
+            && (followers_block || critter_leader_get(node->obj) != pc_obj)) {
             occupied = true;
             break;
         }
@@ -136,6 +157,79 @@ static bool wasd_move_occupied(int64_t pc_obj, int64_t loc)
     object_list_destroy(&objects);
 
     return occupied;
+}
+
+// Whether the step from `loc` towards `rot` is blocked: by walls, scenery,
+// doors the character cannot open, or someone in the way. A diagonal step
+// (even rotation) crosses a corner, so it is blocked by someone on either
+// tile beside it too.
+static bool wasd_move_step_blocked(int64_t pc_obj, int64_t loc, int rot, int64_t next)
+{
+    int64_t side;
+
+    if (tile_is_blocking(next, false)
+        || object_traversal_is_blocked(pc_obj, loc, rot, OBJ_TRAVERSAL_IGNORE_CRITTERS, NULL)
+        || wasd_move_occupied(pc_obj, next)) {
+        return true;
+    }
+
+    if ((rot & 1) == 0) {
+        if ((location_in_dir(loc, (rot + 7) % 8, &side) && wasd_move_occupied(pc_obj, side))
+            || (location_in_dir(loc, (rot + 1) % 8, &side) && wasd_move_occupied(pc_obj, side))) {
+            return true;
+        }
+    }
+
+    return false;
+}
+
+// Asks the character's followers standing on `loc` to step aside.
+static void wasd_move_push_followers(int64_t pc_obj, int64_t loc)
+{
+    ObjectList objects;
+    ObjectNode* node;
+
+    object_list_location(loc, OBJ_TM_CRITTER, &objects);
+    for (node = objects.head; node != NULL; node = node->next) {
+        if (node->obj != pc_obj
+            && !critter_is_dead(node->obj)
+            && critter_leader_get(node->obj) == pc_obj) {
+            anim_goal_please_move(pc_obj, node->obj);
+        }
+    }
+    object_list_destroy(&objects);
+}
+
+// Asks followers in the way of the next few steps from `loc` towards `rot`
+// (and beside them, for diagonal steps) to step aside before the character
+// gets there. A few times a second at most.
+static void wasd_move_clear_way(int64_t pc_obj, int64_t loc, int rot, int steps)
+{
+    static Uint64 last;
+    Uint64 now = SDL_GetTicks();
+    int64_t side;
+    int index;
+
+    if (now - last < 200) {
+        return;
+    }
+    last = now;
+
+    for (index = 0; index < steps && index < 3; index++) {
+        if ((rot & 1) == 0) {
+            if (location_in_dir(loc, (rot + 7) % 8, &side)) {
+                wasd_move_push_followers(pc_obj, side);
+            }
+            if (location_in_dir(loc, (rot + 1) % 8, &side)) {
+                wasd_move_push_followers(pc_obj, side);
+            }
+        }
+
+        if (!location_in_dir(loc, rot, &loc)) {
+            break;
+        }
+        wasd_move_push_followers(pc_obj, loc);
+    }
 }
 
 // Walks from `loc` towards `rot` for up to `max_steps` tiles, stopping before
@@ -154,9 +248,7 @@ static int wasd_move_probe(int64_t pc_obj, int64_t loc, int rot, int max_steps, 
             break;
         }
 
-        if (tile_is_blocking(next, false)
-            || object_traversal_is_blocked(pc_obj, *end_ptr, rot, 0, NULL)
-            || wasd_move_occupied(pc_obj, next)) {
+        if (wasd_move_step_blocked(pc_obj, *end_ptr, rot, next)) {
             break;
         }
 
@@ -178,6 +270,7 @@ static int wasd_move_choose(int64_t pc_obj, int64_t loc, int* rot_ptr, int64_t* 
     int64_t cw_end;
     int ccw_steps;
     int cw_steps;
+    int turn;
 
     steps = wasd_move_probe(pc_obj, loc, rot, WASD_MOVE_LOOKAHEAD, end_ptr);
     if (steps > 0) {
@@ -185,27 +278,33 @@ static int wasd_move_choose(int64_t pc_obj, int64_t loc, int* rot_ptr, int64_t* 
         return steps;
     }
 
-    ccw_steps = wasd_move_probe(pc_obj, loc, (rot + 7) % 8, WASD_MOVE_LOOKAHEAD, &ccw_end);
-    cw_steps = wasd_move_probe(pc_obj, loc, (rot + 1) % 8, WASD_MOVE_LOOKAHEAD, &cw_end);
-    if (ccw_steps == 0 && cw_steps == 0) {
-        return 0;
+    // Along the obstacle: first half a turn to either side, then (pushing
+    // into a corner or square against a wall) a quarter turn.
+    for (turn = 1; turn <= 2; turn++) {
+        ccw_steps = wasd_move_probe(pc_obj, loc, (rot + 8 - turn) % 8, WASD_MOVE_LOOKAHEAD, &ccw_end);
+        cw_steps = wasd_move_probe(pc_obj, loc, (rot + turn) % 8, WASD_MOVE_LOOKAHEAD, &cw_end);
+        if (ccw_steps == 0 && cw_steps == 0) {
+            continue;
+        }
+
+        // Keep sliding to the same side as before (no zig-zag), unless that
+        // side is closed; otherwise take the side with more room.
+        if (cw_steps == 0
+            || (ccw_steps > 0 && wasd_move_slide < 0)
+            || (wasd_move_slide == 0 && ccw_steps >= cw_steps)) {
+            wasd_move_slide = -1;
+            *rot_ptr = (rot + 8 - turn) % 8;
+            *end_ptr = ccw_end;
+            return ccw_steps;
+        }
+
+        wasd_move_slide = 1;
+        *rot_ptr = (rot + turn) % 8;
+        *end_ptr = cw_end;
+        return cw_steps;
     }
 
-    // Keep sliding to the same side as before (no zig-zag), unless that side
-    // is closed; otherwise take the side with more room.
-    if (cw_steps == 0
-        || (ccw_steps > 0 && wasd_move_slide < 0)
-        || (wasd_move_slide == 0 && ccw_steps >= cw_steps)) {
-        wasd_move_slide = -1;
-        *rot_ptr = (rot + 7) % 8;
-        *end_ptr = ccw_end;
-        return ccw_steps;
-    }
-
-    wasd_move_slide = 1;
-    *rot_ptr = (rot + 1) % 8;
-    *end_ptr = cw_end;
-    return cw_steps;
+    return 0;
 }
 
 // The character's walk (or run) to a tile, if one is going and its path is
@@ -288,13 +387,13 @@ static void wasd_move_steer(AnimRunInfo* run_info, int rot, int steps, int64_t e
     wasd_move_set_target(run_info, end);
 }
 
-static void wasd_move_start(int64_t pc_obj, int64_t target, bool run)
+static bool wasd_move_start(int64_t pc_obj, int64_t target, bool run)
 {
     if (run) {
-        anim_goal_run_to_tile(pc_obj, target);
-    } else {
-        anim_goal_move_to_tile(pc_obj, target);
+        return anim_goal_run_to_tile(pc_obj, target);
     }
+
+    return anim_goal_move_to_tile(pc_obj, target);
 }
 
 // Called when the keys are let go: the character stops on the tile its
@@ -514,6 +613,7 @@ static void wasd_move_update(int64_t pc_obj)
         from = wasd_move_step_end(pc_obj, run_info);
         steps = wasd_move_choose(pc_obj, from, &rot, &end);
         wasd_move_steer(run_info, rot, steps, end);
+        wasd_move_clear_way(pc_obj, obj_field_int64_get(pc_obj, OBJ_F_LOCATION), rot, steps + 1);
         wasd_move_idle_since = SDL_GetTicks();
         wasd_move_active = true;
         return;
@@ -546,10 +646,35 @@ static void wasd_move_update(int64_t pc_obj)
             return;
         }
 
+        // Most likely a follower did not step aside: go round them for a
+        // while.
+        wasd_move_followers_block_until = SDL_GetTicks() + WASD_MOVE_FOLLOWERS_BLOCK_MS;
         sub_424070(pc_obj, 3, false, false);
+
+        steps = wasd_move_choose(pc_obj, from, &rot, &end);
+        if (steps == 0) {
+            wasd_move_active = false;
+            return;
+        }
     }
 
-    wasd_move_start(pc_obj, end, run);
+    wasd_move_clear_way(pc_obj, from, rot, steps);
+
+    if (!wasd_move_start(pc_obj, end, run)) {
+        // No path there (someone in the way the probe let through, most
+        // likely a follower that has not stepped aside yet). Try again next
+        // frame; if it goes on, go round followers for a while.
+        if (wasd_move_fail_since == 0) {
+            wasd_move_fail_since = SDL_GetTicks();
+        } else if (SDL_GetTicks() - wasd_move_fail_since >= WASD_MOVE_STUCK_MS) {
+            wasd_move_followers_block_until = SDL_GetTicks() + WASD_MOVE_FOLLOWERS_BLOCK_MS;
+            wasd_move_fail_since = 0;
+        }
+        wasd_move_active = false;
+        return;
+    }
+
+    wasd_move_fail_since = 0;
     wasd_move_idle_since = SDL_GetTicks();
     wasd_move_active = true;
 }
