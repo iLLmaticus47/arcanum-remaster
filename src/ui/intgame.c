@@ -65,6 +65,7 @@
 #include "ui/spell_ui.h"
 #include "ui/tb_ui.h"
 #include "ui/textedit_ui.h"
+#include "ui/wasd_move.h"
 #include "ui/wmap_ui.h"
 #include "ui/written_ui.h"
 
@@ -1048,6 +1049,8 @@ bool intgame_init(GameInitInfo* init_info)
     TigFont font;
 
     (void)init_info;
+
+    wasd_move_init(); // REMASTER: WASD movement
 
     if (!mes_load("mes\\intgame.mes", &intgame_mes_file)) {
         return false;
@@ -2696,6 +2699,12 @@ bool sub_54B5D0(TigMessage* msg)
             default:
                 break;
             }
+        }
+
+        // REMASTER: With WASD movement on, W (world map) and S (sleep) walk
+        // instead (see ui/wasd_move.h).
+        if (wasd_move_owns_key(msg->data.keyboard.scancode)) {
+            return false;
         }
 
         if (msg->data.keyboard.pressed) {

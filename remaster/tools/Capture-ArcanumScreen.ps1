@@ -19,6 +19,8 @@ param(
     [string[]] $Wheel = @(),         # mouse wheel "x,y,notches" after the keys (negative = down), sent only to the game window
     [string[]] $ClicksAfter = @(),   # left clicks "x,y" after the keys and the wheel
     [string[]] $Hover = @(),         # move the cursor to "x,y" last and rest there (tooltips), sent only to the game window
+    [string[]] $Hold = @(),          # hold keys "W:1500" or "W+D:1500" (posted key down, wait ms, key up) after the keys
+    [int] $HoldWaitMs = 1000,
     [int] $HoverWaitMs = 1500,
     [switch] $PostKeys,              # post keys to the game window instead of typing them (works in the background)
     [string[]] $Drag = @(),          # "x1,y1,x2,y2,ms": hold the left button at x1,y1, move to x2,y2 over ms, release (after the wheel)
@@ -97,6 +99,22 @@ try {
             [ArcWin]::keybd_event([byte]$code, [byte]$scan, 2, [UIntPtr]::Zero)
         }
         Start-Sleep -Milliseconds $KeyWaitMs
+    }
+
+    # Held keys, posted to the game window.
+    foreach ($hk in $Hold) {
+        $parts = $hk -split ':'
+        $codes = @($parts[0] -split '\+' | ForEach-Object { [int][char]$_.ToUpper() })
+        foreach ($code in $codes) {
+            $scan = [ArcWin]::MapVirtualKey($code, 0)
+            [ArcWin]::PostMessage($h, 0x0100, [IntPtr]$code, [IntPtr](1 -bor ($scan -shl 16))) | Out-Null   # WM_KEYDOWN
+        }
+        Start-Sleep -Milliseconds ([int]$parts[1])
+        foreach ($code in $codes) {
+            $scan = [ArcWin]::MapVirtualKey($code, 0)
+            [ArcWin]::PostMessage($h, 0x0101, [IntPtr]$code, [IntPtr]([int](1 -bor ($scan -shl 16) -bor 0x40000000) -bor [int]0xC0000000)) | Out-Null   # WM_KEYUP
+        }
+        Start-Sleep -Milliseconds $HoldWaitMs
     }
 
     # Wheel notches, posted to the game window (after moving the cursor there).

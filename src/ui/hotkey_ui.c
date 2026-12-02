@@ -15,6 +15,7 @@
 #include "ui/mainmenu_ui.h"
 #include "ui/skill_ui.h"
 #include "ui/textedit_ui.h"
+#include "ui/wasd_move.h"
 
 static bool intgame_save_hotkey(Hotkey* hotkey, TigFile* stream);
 static bool intgame_load_hotkey(Hotkey* hotkey, TigFile* stream);
@@ -360,7 +361,8 @@ bool hotkey_ui_process_event(TigMessage* msg)
         if (!textedit_ui_is_focused()
             && !mainmenu_ui_is_active()
             && msg->data.keyboard.key == SDLK_A
-            && msg->data.keyboard.pressed) {
+            && msg->data.keyboard.pressed
+            && !wasd_move_owns_key(msg->data.keyboard.scancode)) { // REMASTER: WASD movement
             intgame_hotkey_activate(stru_683518);
             gsound_play_sfx(0, 1);
             return true;

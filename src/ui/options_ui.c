@@ -12,6 +12,7 @@
 #include "ui/cyclic_ui.h"
 #include "ui/gameuilib.h"
 #include "ui/town_marks.h"
+#include "ui/wasd_move.h"
 
 #define MAX_CONTROLS 8
 
@@ -68,6 +69,8 @@ static void options_ui_town_map_labels_get(int* value_ptr, bool* enabled_ptr);
 static void options_ui_town_map_labels_set(int value);
 static void options_ui_interface_theme_get(int* value_ptr, bool* enabled_ptr);
 static void options_ui_interface_theme_set(int value);
+static void options_ui_wasd_movement_get(int* value_ptr, bool* enabled_ptr);
+static void options_ui_wasd_movement_set(int value);
 
 // REMASTER: Values of the "Interface" control.
 static const char* const options_ui_interface_theme_names[] = { "Light", "Dark" };
@@ -124,7 +127,7 @@ static OptionsUiControlInfo options_ui_tab_controls_meta[OPTIONS_UI_TAB_COUNT][M
         { true, CYCLIC_UI_CONTROL_MESSAGE_FILE, 0, "Combat Taunts", "mes\\OptionsOffOn.mes", options_ui_combat_taunts_get, options_ui_combat_taunts_set },
         { true, CYCLIC_UI_CONTROL_MESSAGE_FILE, 0, "Town Map Labels", "mes\\OptionsOffOn.mes", options_ui_town_map_labels_get, options_ui_town_map_labels_set }, // REMASTER
         { true, CYCLIC_UI_CONTROL_TEXT_ARRAY, 0, "Interface", "", options_ui_interface_theme_get, options_ui_interface_theme_set }, // REMASTER
-        { false, 0, 0, "", "", NULL, NULL },
+        { true, CYCLIC_UI_CONTROL_MESSAGE_FILE, 0, "WASD Movement", "mes\\OptionsOffOn.mes", options_ui_wasd_movement_get, options_ui_wasd_movement_set }, // REMASTER
     },
     {
         { true, CYCLIC_UI_CONTROL_NUMERIC_BAR, 0, "Effects", "", options_ui_effects_volume_get, options_ui_effects_volume_set },
@@ -736,4 +739,16 @@ void options_ui_interface_theme_get(int* value_ptr, bool* enabled_ptr)
 void options_ui_interface_theme_set(int value)
 {
     settings_set_value(&settings, INTERFACE_THEME_KEY, value ? 1 : 0);
+}
+
+// REMASTER: "WASD Movement" (see ui/wasd_move.h).
+void options_ui_wasd_movement_get(int* value_ptr, bool* enabled_ptr)
+{
+    *value_ptr = wasd_move_enabled() ? 1 : 0;
+    *enabled_ptr = true;
+}
+
+void options_ui_wasd_movement_set(int value)
+{
+    settings_set_value(&settings, WASD_MOVE_ENABLED_KEY, value ? 1 : 0);
 }

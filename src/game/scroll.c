@@ -589,6 +589,15 @@ void scroll_set_scroll_func(ScrollFunc func)
     scroll_func = func;
 }
 
+// REMASTER: Scrolls the view by a number of pixels, the way the arrow keys do
+// (used by the WASD camera, see ui/wasd_move.c).
+void scroll_view_by(int64_t dx, int64_t dy)
+{
+    if (dx != 0 || dy != 0) {
+        scroll_by(dx, dy);
+    }
+}
+
 /**
  * Called when location origin suddenly changes.
  *
