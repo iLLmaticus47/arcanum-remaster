@@ -62,6 +62,13 @@ static const int wasd_move_step_y[8] = { -40, -20, 0, 20, 40, 20, 0, -20 };
 // ... and keeps following this long (ms) after the keys are let go.
 #define WASD_MOVE_CAMERA_SETTLE 1500
 
+// Dead zone: the view stays put while the character is within this far
+// (pixels) of the middle of the screen, sideways and up or down (about a tile
+// and a half each way); past it, the view follows so the character stays on its
+// edge.
+#define WASD_MOVE_CAMERA_DEAD_X 64.0
+#define WASD_MOVE_CAMERA_DEAD_Y 32.0
+
 // A walk that has not moved for this long (ms) while the keys are held is
 // waiting for something (someone in the way): it is restarted.
 #define WASD_MOVE_STUCK_MS 250
@@ -804,6 +811,21 @@ static double wasd_move_camera_spring(double gap, double* v_ptr, double seconds)
     return move;
 }
 
+// How far the view must move along one axis to bring the character, `gap`
+// away from the middle, back to the edge of the dead zone (0 inside it).
+static double wasd_move_camera_dead_zone(double gap, double dead)
+{
+    if (gap > dead) {
+        return gap - dead;
+    }
+
+    if (gap < -dead) {
+        return gap + dead;
+    }
+
+    return 0.0;
+}
+
 // Glides the view after the character while walking with the keys (and a
 // moment after, until it settles), so it stays near the middle of the screen.
 static void wasd_move_camera(int64_t pc_obj)
@@ -840,9 +862,13 @@ static void wasd_move_camera(int64_t pc_obj)
     dy -= obj_field_int32_get(pc_obj, OBJ_F_OFFSET_Y);
 
     move_x = wasd_move_camera_rest_x
-        + wasd_move_camera_spring((double)dx - wasd_move_camera_rest_x, &wasd_move_camera_vx, seconds);
+        + wasd_move_camera_spring(wasd_move_camera_dead_zone((double)dx - wasd_move_camera_rest_x, WASD_MOVE_CAMERA_DEAD_X),
+            &wasd_move_camera_vx,
+            seconds);
     move_y = wasd_move_camera_rest_y
-        + wasd_move_camera_spring((double)dy - wasd_move_camera_rest_y, &wasd_move_camera_vy, seconds);
+        + wasd_move_camera_spring(wasd_move_camera_dead_zone((double)dy - wasd_move_camera_rest_y, WASD_MOVE_CAMERA_DEAD_Y),
+            &wasd_move_camera_vy,
+            seconds);
 
     step_x = (int64_t)move_x;
     step_y = (int64_t)move_y;

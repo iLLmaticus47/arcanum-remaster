@@ -147,7 +147,7 @@ source (32-bit).
   ones on the next few tiles of the way are asked to step aside (`anim_goal_please_move`, a few
   times a second), so a party crowding round the character no longer boxes it in. If a walk
   still waits more than 250 ms, or cannot be started for that long, followers count as blocked
-  for 1.5 s and the character goes round them. Letting go stops on the tile the current step ends on. The view glides after the character on a critically damped spring (about 0.28 s to catch up, sub-pixel steps carried over; `scroll_view_by`).
+  for 1.5 s and the character goes round them. Letting go stops on the tile the current step ends on. The view glides after the character on a critically damped spring (about 0.28 s to catch up, sub-pixel steps carried over; `scroll_view_by`), with a dead zone: it stays put while the character is within 64 px sideways and 32 px up or down of the middle of the screen, and when the keys are let go it does not re-centre.
   In turn-based combat, on the character's turn, each press is one step to the next tile the
   keys point to: an ordinary walk the engine charges action points for, like a click on that
   tile (`combat_check_move_to` is asked first, so with too few points nothing happens). Holding
