@@ -360,9 +360,11 @@ bool hotkey_ui_process_event(TigMessage* msg)
     case TIG_MESSAGE_KEYBOARD:
         if (!textedit_ui_is_focused()
             && !mainmenu_ui_is_active()
-            && msg->data.keyboard.key == SDLK_A
             && msg->data.keyboard.pressed
-            && !wasd_move_owns_key(msg->data.keyboard.scancode)) { // REMASTER: WASD movement
+            // REMASTER: With WASD movement on, A walks and Q repeats instead.
+            && (wasd_move_enabled()
+                    ? msg->data.keyboard.key == SDLK_Q
+                    : msg->data.keyboard.key == SDLK_A)) {
             intgame_hotkey_activate(stru_683518);
             gsound_play_sfx(0, 1);
             return true;

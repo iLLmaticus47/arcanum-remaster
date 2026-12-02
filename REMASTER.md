@@ -153,8 +153,10 @@ source (32-bit).
   tile (`combat_check_move_to` is asked first, so with too few points nothing happens). Holding
   the keys takes the next step when the last is done, until the points run out. Followers count
   as blocked there (they act only on their own turn). Not in dialogs, the world map or while
-  typing, nor with Ctrl or Alt held. While it is on, W (world
-  map), A (repeat hotkey) and S (sleep) shortcuts are taken over; their buttons still work.
+  typing, nor with Ctrl or Alt held. While it is on, the W (world
+  map), A (repeat hotkey) and S (sleep) shortcuts move to G (globe), Q (next to A) and Z (zzz)
+  (`intgame.c`, `hotkey_ui.c`; matched by the key's letter, like the originals). With it off
+  the original keys work as before and G, Q and Z do nothing.
   Options > Video > "WASD Movement" (on by default; `wasd movement` in `arcanum.cfg`).
 - Options > Video: the remaster's own controls are titled in code (slot 205 of `options_ui.mes`,
   used by "Town Map Labels", still says "Dynamic Shadows").

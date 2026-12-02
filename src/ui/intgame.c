@@ -2707,6 +2707,23 @@ bool sub_54B5D0(TigMessage* msg)
             return false;
         }
 
+        // REMASTER: ... and their shortcuts move to Z (sleep) and G (world
+        // map). A (repeat hotkey) moves to Q, in `hotkey_ui.c`.
+        if (msg->data.keyboard.pressed && wasd_move_enabled()) {
+            switch (msg->data.keyboard.key) {
+            case SDLK_Z:
+                sleep_ui_toggle(OBJ_HANDLE_NULL);
+                gsound_play_sfx(0, 1);
+                return true;
+            case SDLK_G:
+                wmap_ui_open();
+                gsound_play_sfx(0, 1);
+                return true;
+            default:
+                break;
+            }
+        }
+
         if (msg->data.keyboard.pressed) {
             switch (msg->data.keyboard.key) {
             case SDLK_SPACE:
