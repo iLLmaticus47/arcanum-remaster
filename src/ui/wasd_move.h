@@ -8,7 +8,9 @@
 // REMASTER: WASD movement.
 //
 // While W, A, S or D is held the player character walks that way on screen
-// (two keys give the diagonals); Shift runs. The original W (world map),
+// (two keys give the diagonals); Shift runs. In turn-based combat it steps one
+// tile at a time on the character's turn, for action points like a click on
+// that tile. The original W (world map),
 // A (repeat last hotkey) and S (sleep) shortcuts are taken over while the
 // option is on; those are still reachable through the interface buttons.
 // It can be turned off in Options ("WASD Movement").

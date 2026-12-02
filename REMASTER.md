@@ -147,8 +147,13 @@ source (32-bit).
   ones on the next few tiles of the way are asked to step aside (`anim_goal_please_move`, a few
   times a second), so a party crowding round the character no longer boxes it in. If a walk
   still waits more than 250 ms, or cannot be started for that long, followers count as blocked
-  for 1.5 s and the character goes round them. Letting go stops on the tile the current step ends on. The view glides after the character on a critically damped spring (about 0.28 s to catch up, sub-pixel steps carried over; `scroll_view_by`). Not in turn-based combat,
-  dialogs, the world map or while typing, nor with Ctrl or Alt held. While it is on, W (world
+  for 1.5 s and the character goes round them. Letting go stops on the tile the current step ends on. The view glides after the character on a critically damped spring (about 0.28 s to catch up, sub-pixel steps carried over; `scroll_view_by`).
+  In turn-based combat, on the character's turn, each press is one step to the next tile the
+  keys point to: an ordinary walk the engine charges action points for, like a click on that
+  tile (`combat_check_move_to` is asked first, so with too few points nothing happens). Holding
+  the keys takes the next step when the last is done, until the points run out. Followers count
+  as blocked there (they act only on their own turn). Not in dialogs, the world map or while
+  typing, nor with Ctrl or Alt held. While it is on, W (world
   map), A (repeat hotkey) and S (sleep) shortcuts are taken over; their buttons still work.
   Options > Video > "WASD Movement" (on by default; `wasd movement` in `arcanum.cfg`).
 - Options > Video: the remaster's own controls are titled in code (slot 205 of `options_ui.mes`,

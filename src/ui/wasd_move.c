@@ -132,7 +132,10 @@ static Uint64 wasd_move_followers_block_until;
 
 static bool wasd_move_followers_block(void)
 {
-    return SDL_GetTicks() < wasd_move_followers_block_until;
+    // In turn-based combat followers act only on their own turn, so they
+    // cannot step aside.
+    return combat_turn_based_is_active()
+        || SDL_GetTicks() < wasd_move_followers_block_until;
 }
 
 // Whether someone else stands on `loc` (a passer-by, or a follower when they
@@ -539,6 +542,49 @@ static void wasd_move_straighten(int64_t pc_obj)
     object_set_offset(pc_obj, offset_x - move_x, offset_y - move_y);
 }
 
+// In turn-based combat, on the character's turn: one step at a time, to the
+// next tile the keys point to, each an ordinary walk the engine charges action
+// points for (as a click on that tile would). Holding the keys takes the next
+// step once the last one is done, while the action points last.
+static void wasd_move_update_turn_based(int64_t pc_obj, int rot, bool run)
+{
+    int64_t loc;
+    int64_t end;
+    int64_t target;
+
+    if (combat_turn_based_whos_turn_get() != pc_obj) {
+        wasd_move_active = false;
+        return;
+    }
+
+    // Still on the last step (or doing something else).
+    if (anim_is_current_goal_type(pc_obj, AG_MOVE_TO_TILE, NULL)
+        || anim_is_current_goal_type(pc_obj, AG_RUN_TO_TILE, NULL)) {
+        return;
+    }
+
+    loc = obj_field_int64_get(pc_obj, OBJ_F_LOCATION);
+    if (wasd_move_choose(pc_obj, loc, &rot, &end) == 0
+        || !location_in_dir(loc, rot, &target)) {
+        wasd_move_active = false;
+        return;
+    }
+
+    // Not enough action points left: stand (the engine would stop the walk
+    // before its first step anyway).
+    if (!combat_check_move_to(pc_obj, target)) {
+        wasd_move_active = false;
+        return;
+    }
+
+    if (!wasd_move_start(pc_obj, target, run)) {
+        wasd_move_active = false;
+        return;
+    }
+
+    wasd_move_active = true;
+}
+
 static void wasd_move_update(int64_t pc_obj)
 {
     int dx;
@@ -559,7 +605,6 @@ static void wasd_move_update(int64_t pc_obj)
         && !textedit_ui_is_focused()
         && !wmap_ui_is_created()
         && !dialog_ui_is_local_pc_in_dialog()
-        && !combat_turn_based_is_active()
         && !tig_kb_is_key_pressed(SDL_SCANCODE_LCTRL)
         && !tig_kb_is_key_pressed(SDL_SCANCODE_RCTRL)
         && !tig_kb_is_key_pressed(SDL_SCANCODE_LALT)) {
@@ -594,6 +639,11 @@ static void wasd_move_update(int64_t pc_obj)
     run = get_always_run(pc_obj)
         || tig_kb_is_key_pressed(SDL_SCANCODE_LSHIFT)
         || tig_kb_is_key_pressed(SDL_SCANCODE_RSHIFT);
+
+    if (combat_turn_based_is_active()) {
+        wasd_move_update_turn_based(pc_obj, rot, run);
+        return;
+    }
 
     run_info = wasd_move_current_walk(pc_obj, &walk_run);
 
