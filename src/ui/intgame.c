@@ -7720,10 +7720,14 @@ void intgame_shimmer_update(void)
 #define ITEM_TOOLTIP_PADDING 5
 #define ITEM_TOOLTIP_LINE_SPACING 2
 #define ITEM_TOOLTIP_CURSOR_OFFSET 18
+// REMASTER: Space taken by a divider between sections: gap, 1 px line, gap.
+#define ITEM_TOOLTIP_DIVIDER_GAP 4
 
 typedef struct ItemTooltipLine {
     char text[MAX_STRING];
     tig_font_handle_t font;
+    // REMASTER: A divider line is drawn above this line (starts a section).
+    bool divider;
 } ItemTooltipLine;
 
 // Whether magic adjustments of `obj` may be shown (same rule as the message box).
@@ -7782,6 +7786,7 @@ static int intgame_item_tooltip_add(ItemTooltipLine* lines, int cnt, int max, ti
     vsnprintf(lines[cnt].text, sizeof(lines[cnt].text), fmt, args);
     va_end(args);
     lines[cnt].font = font;
+    lines[cnt].divider = false;
 
     return cnt + 1;
 }
@@ -8089,6 +8094,10 @@ static int intgame_item_tooltip_details(int64_t pc_obj, int64_t item_obj, int ob
         cnt = intgame_item_tooltip_add(lines, cnt, max, intgame_flare12_gray_font, "Unidentified (magick properties unknown)");
     }
 
+    // REMASTER: Crafting, condition, weight and complexity form their own
+    // section below the stats.
+    int footer_start = cnt;
+
     // Schematic component.
     techs = schematic_ui_component_techs(item_obj);
     if (techs != 0) {
@@ -8124,6 +8133,10 @@ static int intgame_item_tooltip_details(int64_t pc_obj, int64_t item_obj, int ob
         cnt = intgame_item_tooltip_add(lines, cnt, max, intgame_flare12_gray_font, "Magickal complexity %d", complexity);
     } else if (complexity < 0) {
         cnt = intgame_item_tooltip_add(lines, cnt, max, intgame_flare12_gray_font, "Technological complexity %d", -complexity);
+    }
+
+    if (footer_start > 0 && footer_start < cnt) {
+        lines[footer_start].divider = true;
     }
 
     return cnt;
@@ -8232,6 +8245,10 @@ void intgame_item_tooltip_show(int64_t pc_obj, int64_t item_obj, int x, int y)
     TigFont font_desc;
     TigWindowData window_data;
     TigRect rect;
+    int section_start;
+
+    // REMASTER: Every line starts without a divider; sections set theirs.
+    memset(lines, 0, sizeof(lines));
 
     if (item_obj == OBJ_HANDLE_NULL || pc_obj == OBJ_HANDLE_NULL) {
         intgame_item_tooltip_hide();
@@ -8280,8 +8297,13 @@ void intgame_item_tooltip_show(int64_t pc_obj, int64_t item_obj, int x, int y)
     }
 
     // REMASTER: Everything the item does (see `intgame_item_tooltip_details`).
+    section_start = cnt;
     cnt += intgame_item_tooltip_details(pc_obj, item_obj, obj_type, &(lines[cnt]), ITEM_TOOLTIP_MAX_LINES - cnt - 3);
+    if (section_start > 0 && section_start < cnt) {
+        lines[section_start].divider = true;
+    }
 
+    section_start = cnt;
     if (obj_type == OBJ_TYPE_WEAPON || obj_type == OBJ_TYPE_ARMOR) {
         location = item_location_get(item_obj);
         equipped_obj = location != -1 ? item_wield_get(pc_obj, location) : OBJ_HANDLE_NULL;
@@ -8300,6 +8322,11 @@ void intgame_item_tooltip_show(int64_t pc_obj, int64_t item_obj, int x, int y)
         }
     }
 
+    if (section_start > 0 && section_start < cnt) {
+        lines[section_start].divider = true;
+    }
+
+    section_start = cnt;
     worth = item_worth(item_obj);
     if (rarity_get(item_obj) == ITEM_RARITY_DIVINE && cnt < ITEM_TOOLTIP_MAX_LINES) {
         // REMASTER: Divine items cannot be bought or sold.
@@ -8310,6 +8337,10 @@ void intgame_item_tooltip_show(int64_t pc_obj, int64_t item_obj, int x, int y)
         snprintf(lines[cnt].text, sizeof(lines[cnt].text), "Value: %d", worth);
         lines[cnt].font = intgame_flare12_gray_font;
         cnt++;
+    }
+
+    if (section_start > 0 && section_start < cnt) {
+        lines[section_start].divider = true;
     }
 
     if (cnt == 0) {
@@ -8330,6 +8361,9 @@ void intgame_item_tooltip_show(int64_t pc_obj, int64_t item_obj, int x, int y)
         }
         line_heights[index] = font_desc.height;
         height += font_desc.height + (index > 0 ? ITEM_TOOLTIP_LINE_SPACING : 0);
+        if (index > 0 && lines[index].divider) {
+            height += ITEM_TOOLTIP_DIVIDER_GAP * 2 + 1;
+        }
     }
 
     width += ITEM_TOOLTIP_PADDING * 2;
@@ -8379,6 +8413,18 @@ void intgame_item_tooltip_show(int64_t pc_obj, int64_t item_obj, int x, int y)
     rect.y = ITEM_TOOLTIP_PADDING;
     rect.width = width - ITEM_TOOLTIP_PADDING * 2;
     for (index = 0; index < cnt; index++) {
+        // REMASTER: Divider between sections, inset from the frame.
+        if (index > 0 && lines[index].divider) {
+            TigRect divider;
+
+            divider.x = ITEM_TOOLTIP_PADDING - 2;
+            divider.y = rect.y + ITEM_TOOLTIP_DIVIDER_GAP - ITEM_TOOLTIP_LINE_SPACING / 2;
+            divider.width = width - (ITEM_TOOLTIP_PADDING - 2) * 2;
+            divider.height = 1;
+            tig_window_fill(intgame_item_tooltip_window, &divider, tig_color_make(110, 87, 50));
+            rect.y += ITEM_TOOLTIP_DIVIDER_GAP * 2 + 1;
+        }
+
         rect.height = line_heights[index];
         tig_font_push(lines[index].font);
         tig_window_text_write(intgame_item_tooltip_window, lines[index].text, &rect);

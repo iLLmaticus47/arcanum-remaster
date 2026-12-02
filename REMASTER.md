@@ -62,7 +62,8 @@ source (32-bit).
 - Developer switch `-autoshot:<seconds>` saves the final picture to `autoshot.bmp`.
 - Item tooltip: resting the cursor on an item in the inventory, loot or barter screen shows
   everything it does, computed live from the item (so unique, random and enchanted items are
-  always right):
+  always right). Thin divider lines split it into sections: tier and school, what the item
+  does, crafting/condition/weight/complexity, the comparison, and the value:
   - weapons: damage by kind (normal, fire, electrical, poison, fatigue), to-hit, speed,
     range, ammunition, strength needed (red when too weak), critical hit/miss bonuses;
   - armor: armor class, resistances, prowling, unarmed damage of gauntlets;

@@ -18,6 +18,8 @@ param(
     [string[]] $Clicks = @(),        # left clicks "x,y" in window client pixels, sent only to the game window
     [string[]] $Wheel = @(),         # mouse wheel "x,y,notches" after the keys (negative = down), sent only to the game window
     [string[]] $ClicksAfter = @(),   # left clicks "x,y" after the keys and the wheel
+    [string[]] $Hover = @(),         # move the cursor to "x,y" last and rest there (tooltips), sent only to the game window
+    [int] $HoverWaitMs = 1500,
     [switch] $PostKeys,              # post keys to the game window instead of typing them (works in the background)
     [string[]] $Drag = @(),          # "x1,y1,x2,y2,ms": hold the left button at x1,y1, move to x2,y2 over ms, release (after the wheel)
     [int] $ClickWaitMs = 3000,
@@ -142,6 +144,13 @@ try {
         Start-Sleep -Milliseconds 80
         [ArcWin]::PostMessage($h, 0x0202, [IntPtr]::Zero, $lp) | Out-Null   # WM_LBUTTONUP
         Start-Sleep -Milliseconds $ClickWaitMs
+    }
+
+    foreach ($c in $Hover) {
+        $xy = $c -split ','
+        $lp = [IntPtr](([int]$xy[1] -shl 16) -bor ([int]$xy[0] -band 0xFFFF))
+        [ArcWin]::PostMessage($h, 0x0200, [IntPtr]::Zero, $lp) | Out-Null   # WM_MOUSEMOVE
+        Start-Sleep -Milliseconds $HoverWaitMs
     }
 
     # Capture only the game window's own content (never whatever else is on screen).
