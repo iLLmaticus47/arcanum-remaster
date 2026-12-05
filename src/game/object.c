@@ -4061,7 +4061,12 @@ bool object_locked_get(int64_t obj)
 }
 
 // 0x441DD0
-bool object_locked_set(int64_t obj, bool locked)
+//
+// REMASTER: `locked` is a lock state, not a bool, as in the original: 1 locks,
+// 0 unlocks until the lock time event relocks it an hour later, and any other
+// value (scripts use 2) unlocks for good. Taking a bool turned 2 into "lock",
+// so the gate guard at Bates' estate locked the door he meant to open.
+bool object_locked_set(int64_t obj, int locked)
 {
     int type;
     unsigned int flags;
@@ -4074,14 +4079,14 @@ bool object_locked_set(int64_t obj, bool locked)
 
     type = obj_field_int32_get(obj, OBJ_F_TYPE);
     flags = obj_field_int32_get(obj, type == OBJ_TYPE_PORTAL ? OBJ_F_PORTAL_FLAGS : OBJ_F_CONTAINER_FLAGS);
-    if ((flags & (type == OBJ_TYPE_PORTAL ? OPF_LOCKED : OCOF_LOCKED)) != 0 && !locked) {
+    if ((flags & (type == OBJ_TYPE_PORTAL ? OPF_LOCKED : OCOF_LOCKED)) != 0 && locked == 0) {
         timeevent.type = TIMEEVENT_TYPE_LOCK;
         timeevent.params[0].object_value = obj;
         sub_45A950(&datetime, 3600000);
         timeevent_add_delay(&timeevent, &datetime);
     }
 
-    if (locked) {
+    if (locked == 1) {
         flags |= (type == OBJ_TYPE_PORTAL ? OPF_LOCKED : OCOF_LOCKED);
     } else {
         flags &= ~(type == OBJ_TYPE_PORTAL ? OPF_LOCKED : OCOF_LOCKED);
