@@ -33,6 +33,17 @@ source (32-bit).
 - Fix: `object_list_all_followers` never moved on while copying a follower's own followers
   into the list, so a party where a follower leads followers of its own would hang the game
   (sleeping, combat, AI and other callers). `object_list_team` already did it right.
+- Faster drawing in busy scenes (combat, spell effects, coloured lights), measured with a
+  sampling profiler:
+  - Art cache lookups go by art id (`tig_art_id_map` in `art.c`) instead of building the
+    art's file path with `snprintf` for every sprite, tile, light and animation step. That
+    was ~13% of a frame in combat. Any load, eviction or flush moves the path-sorted cache
+    and voids the map (`tig_art_cache_generation`).
+  - `tig_video_flip` uploads only the changed part of each layer instead of both whole
+    surfaces every frame (each upload allocates a GPU transfer buffer). The interface layer
+    tracks its writes in `tig_video_blit`/`tig_video_fill`; the world layer gets them from
+    `tig_window_invalidate_rect` (`tig_video_world_invalidate`) and is uploaded whole every
+    60 frames as a safety net. Same frame rate (vsync) with ~22% less CPU while walking.
 - Sharper image when the game is stretched to the screen: pixel-art scaling instead of
   linear filtering, so the bitmap fonts stay readable at non-integer factors (e.g. 1.5x).
 - Interface scaling: the world and the interface are drawn on separate layers, each stretched

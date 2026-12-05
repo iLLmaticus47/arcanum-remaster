@@ -326,6 +326,10 @@ static TigArtFilePathResolver tig_art_file_path_resolver;
 // 0x604714
 static int dword_604714;
 
+// REMASTER: Bumped whenever cache entries move (see `tig_art_id_map`). Starts
+// at 1 so that zeroed map slots never match.
+static unsigned int tig_art_cache_generation = 1;
+
 // 0x604718
 static bool tig_art_hardware_accelerated;
 
@@ -459,6 +463,7 @@ void tig_art_flush(void)
     }
 
     tig_art_cache_entries_length = 0;
+    tig_art_cache_generation++; // REMASTER: art id map is stale
 }
 
 // 0x502220
@@ -5427,11 +5432,45 @@ int art_blit(int cache_entry_index, TigArtBlitInfo* blit_info)
     return TIG_OK;
 }
 
+// REMASTER: Direct-mapped table from art id to cache entry index, so that
+// finding art already in the cache does not build its file path (an
+// `snprintf` per sprite, tile and light drawn, and per animation step) every
+// time. The cache is an array sorted by path, so any load, eviction or flush
+// moves its entries: those bump `tig_art_cache_generation`, which voids every
+// slot at once.
+#define TIG_ART_ID_MAP_BITS 13
+#define TIG_ART_ID_MAP_SIZE (1 << TIG_ART_ID_MAP_BITS)
+
+typedef struct TigArtIdMapSlot {
+    tig_art_id_t art_id;
+    int cache_entry_index;
+    unsigned int generation;
+} TigArtIdMapSlot;
+
+static TigArtIdMapSlot tig_art_id_map[TIG_ART_ID_MAP_SIZE];
+
+static TigArtIdMapSlot* tig_art_id_map_slot(tig_art_id_t art_id)
+{
+    return &(tig_art_id_map[((unsigned int)art_id * 2654435761u) >> (32 - TIG_ART_ID_MAP_BITS)]);
+}
+
 // 0x51AA90
 int sub_51AA90(tig_art_id_t art_id)
 {
     char path[TIG_MAX_PATH];
     int cache_entry_index;
+    TigArtIdMapSlot* slot;
+
+    // REMASTER: Art id seen since the cache last moved.
+    slot = tig_art_id_map_slot(art_id);
+    if (slot->generation == tig_art_cache_generation
+        && slot->art_id == art_id
+        && slot->cache_entry_index < tig_art_cache_entries_length) {
+        tig_art_cache_entries[slot->cache_entry_index].time = tig_ping_timestamp;
+        tig_art_cache_entries[slot->cache_entry_index].art_id = art_id;
+        dword_604714 = slot->cache_entry_index;
+        return slot->cache_entry_index;
+    }
 
     if (tig_art_build_path(art_id, path, sizeof(path)) != TIG_OK) {
         return -1;
@@ -5440,6 +5479,12 @@ int sub_51AA90(tig_art_id_t art_id)
     if (dword_604714 < tig_art_cache_entries_length
         && strcmp(path, tig_art_cache_entries[dword_604714].path) == 0) {
         tig_art_cache_entries[dword_604714].time = tig_ping_timestamp;
+
+        // REMASTER: Remember for next time.
+        slot->art_id = art_id;
+        slot->cache_entry_index = dword_604714;
+        slot->generation = tig_art_cache_generation;
+
         return dword_604714;
     }
 
@@ -5461,6 +5506,11 @@ int sub_51AA90(tig_art_id_t art_id)
     tig_art_cache_entries[cache_entry_index].time = tig_ping_timestamp;
     tig_art_cache_entries[cache_entry_index].art_id = art_id;
     dword_604714 = cache_entry_index;
+
+    // REMASTER: Remember for next time (after any load above moved the cache).
+    slot->art_id = art_id;
+    slot->cache_entry_index = cache_entry_index;
+    slot->generation = tig_art_cache_generation;
 
     return cache_entry_index;
 }
@@ -5547,6 +5597,10 @@ void tig_art_cache_check_fullness(void)
     }
 
     cnt = index + 1;
+
+    // REMASTER: Entries were sorted by time and are about to move again, so
+    // the art id map is stale.
+    tig_art_cache_generation++;
 
     // Free cache entries.
     for (; index >= 0; index--) {
@@ -5705,6 +5759,9 @@ bool tig_art_cache_entry_load(tig_art_id_t art_id, const char* path, int cache_e
     memmove(&(tig_art_cache_entries[cache_entry_index + 1]),
         &(tig_art_cache_entries[cache_entry_index]),
         sizeof(TigArtCacheEntry) * (tig_art_cache_entries_length - cache_entry_index));
+
+    // REMASTER: Entries after the new one moved, so the art id map is stale.
+    tig_art_cache_generation++;
 
     art = &(tig_art_cache_entries[cache_entry_index]);
 

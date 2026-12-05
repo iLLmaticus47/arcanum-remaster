@@ -120,6 +120,7 @@ void tig_video_world_size(int* width_ptr, int* height_ptr);
 void tig_video_world_buffer_set(TigVideoBuffer* video_buffer);
 void tig_video_world_visible_set(bool visible);
 void tig_video_world_suppress(bool suppress);
+void tig_video_world_invalidate(const TigRect* rect); // REMASTER: changed part of the world buffer
 void tig_video_capture_request(const char* path);
 
 // REMASTER: HD interface layer.

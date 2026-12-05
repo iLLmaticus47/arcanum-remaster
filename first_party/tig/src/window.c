@@ -132,6 +132,9 @@ static bool tig_window_is_world(TigWindow* win)
     return (win->flags & TIG_WINDOW_WORLD) != 0 && tig_window_world_width > 0;
 }
 
+// REMASTER: The window on the world layer, or NULL.
+static TigWindow* tig_window_world_win;
+
 // REMASTER: HD interface buffers ---------------------------------------------
 
 static int tig_window_hd_scale;
@@ -546,6 +549,7 @@ int tig_window_create(TigWindowData* window_data, tig_window_handle_t* window_ha
 
     // REMASTER: The world window's buffer is shown on the world layer.
     if (tig_window_is_world(win)) {
+        tig_window_world_win = win;
         tig_video_world_buffer_set(win->video_buffer);
         tig_video_world_visible_set((win->flags & TIG_WINDOW_HIDDEN) == 0);
     }
@@ -588,6 +592,9 @@ int tig_window_destroy(tig_window_handle_t window_handle)
     }
 
     if (tig_window_is_world(win)) {
+        if (tig_window_world_win == win) {
+            tig_window_world_win = NULL;
+        }
         tig_video_world_buffer_set(NULL);
         tig_video_world_visible_set(false);
     }
@@ -1610,6 +1617,22 @@ void tig_window_invalidate_rect(TigRect* rect)
 
     if (!tig_window_initialized) {
         return;
+    }
+
+    // REMASTER: Tell the world layer which part of its buffer changed (in
+    // the world window's coordinates), so only that part is uploaded.
+    if (tig_window_world_win != NULL) {
+        if (rect != NULL) {
+            TigRect world_rect;
+
+            if (tig_rect_intersection(rect, &(tig_window_world_win->frame), &world_rect) == TIG_OK) {
+                world_rect.x -= tig_window_world_win->frame.x;
+                world_rect.y -= tig_window_world_win->frame.y;
+                tig_video_world_invalidate(&world_rect);
+            }
+        } else {
+            tig_video_world_invalidate(NULL);
+        }
     }
 
     if (rect != NULL) {

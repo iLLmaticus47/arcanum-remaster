@@ -212,6 +212,82 @@ void tig_video_display_fps(void)
     }
 }
 
+// REMASTER: Changed areas of the two layers since the last flip, so that
+// `tig_video_flip` uploads only those to the GPU instead of both whole
+// surfaces every frame (each upload allocates a GPU transfer buffer the size
+// of the data). The interface surface is written only by `tig_video_blit` and
+// `tig_video_fill`. The world buffer is drawn by the game, which reports every
+// change through `tig_window_invalidate_rect` (see `tig_video_world_invalidate`).
+typedef struct TigVideoDirty {
+    bool full;
+    bool any;
+    SDL_Rect rect;
+} TigVideoDirty;
+
+static TigVideoDirty tig_video_ui_dirty = { true, false, { 0, 0, 0, 0 } };
+static TigVideoDirty tig_video_world_dirty = { true, false, { 0, 0, 0, 0 } };
+
+// Frames between full world uploads, a safety net for a change that was not
+// reported.
+#define TIG_VIDEO_WORLD_FULL_INTERVAL 60
+
+static void tig_video_dirty_add(TigVideoDirty* dirty, int x, int y, int w, int h)
+{
+    if (w <= 0 || h <= 0) {
+        return;
+    }
+
+    if (!dirty->any) {
+        dirty->rect.x = x;
+        dirty->rect.y = y;
+        dirty->rect.w = w;
+        dirty->rect.h = h;
+        dirty->any = true;
+    } else {
+        int x2 = SDL_max(dirty->rect.x + dirty->rect.w, x + w);
+        int y2 = SDL_max(dirty->rect.y + dirty->rect.h, y + h);
+        dirty->rect.x = SDL_min(dirty->rect.x, x);
+        dirty->rect.y = SDL_min(dirty->rect.y, y);
+        dirty->rect.w = x2 - dirty->rect.x;
+        dirty->rect.h = y2 - dirty->rect.y;
+    }
+}
+
+// Uploads the changed part of `surface` to `texture` and resets `dirty`.
+static void tig_video_dirty_upload(TigVideoDirty* dirty, SDL_Texture* texture, SDL_Surface* surface)
+{
+    SDL_Rect bounds;
+    SDL_Rect rect;
+
+    if (dirty->full) {
+        SDL_UpdateTexture(texture, NULL, surface->pixels, surface->pitch);
+    } else if (dirty->any) {
+        bounds.x = 0;
+        bounds.y = 0;
+        bounds.w = surface->w;
+        bounds.h = surface->h;
+        if (SDL_GetRectIntersection(&(dirty->rect), &bounds, &rect)) {
+            SDL_UpdateTexture(texture,
+                &rect,
+                (const uint8_t*)surface->pixels + rect.y * surface->pitch + rect.x * SDL_BYTESPERPIXEL(surface->format),
+                surface->pitch);
+        }
+    }
+
+    dirty->full = false;
+    dirty->any = false;
+}
+
+// Marks `rect` of the world buffer (NULL: all of it) as changed.
+void tig_video_world_invalidate(const TigRect* rect)
+{
+    if (rect == NULL) {
+        tig_video_world_dirty.full = true;
+    } else {
+        tig_video_dirty_add(&tig_video_world_dirty, rect->x, rect->y, rect->width, rect->height);
+    }
+}
+
 // 0x51F600
 int tig_video_blit(TigVideoBuffer* src_video_buffer, TigRect* src_rect, TigRect* dst_rect)
 {
@@ -246,6 +322,8 @@ int tig_video_blit(TigVideoBuffer* src_video_buffer, TigRect* src_rect, TigRect*
         native_dst_rect.w = dst_rect->width * scale;
         native_dst_rect.h = dst_rect->height * scale;
 
+        tig_video_dirty_add(&tig_video_ui_dirty, native_dst_rect.x, native_dst_rect.y, native_dst_rect.w, native_dst_rect.h); // REMASTER
+
         if (native_src_rect.w == native_dst_rect.w && native_src_rect.h == native_dst_rect.h) {
             SDL_BlitSurface(src_video_buffer->surface, &native_src_rect, tig_video_state.surface, &native_dst_rect);
         } else {
@@ -264,6 +342,8 @@ int tig_video_blit(TigVideoBuffer* src_video_buffer, TigRect* src_rect, TigRect*
     native_dst_rect.y = clamped_dst_rect.y;
     native_dst_rect.w = clamped_dst_rect.width;
     native_dst_rect.h = clamped_dst_rect.height;
+
+    tig_video_dirty_add(&tig_video_ui_dirty, native_dst_rect.x, native_dst_rect.y, native_dst_rect.w, native_dst_rect.h); // REMASTER
 
     SDL_BlitSurface(src_video_buffer->surface,
         &native_src_rect,
@@ -296,6 +376,8 @@ int tig_video_fill(const TigRect* rect, tig_color_t color)
     native_rect.w = clamped_rect.width * tig_video_state.ui_hd_scale;
     native_rect.h = clamped_rect.height * tig_video_state.ui_hd_scale;
 
+    tig_video_dirty_add(&tig_video_ui_dirty, native_rect.x, native_rect.y, native_rect.w, native_rect.h); // REMASTER
+
     if (!SDL_FillSurfaceRect(tig_video_state.surface, &native_rect, color)) {
         return TIG_ERR_GENERIC;
     }
@@ -306,7 +388,8 @@ int tig_video_fill(const TigRect* rect, tig_color_t color)
 // 0x51F8F0
 int tig_video_flip(void)
 {
-    SDL_UpdateTexture(tig_video_state.texture, NULL, tig_video_state.surface->pixels, tig_video_state.surface->pitch);
+    // REMASTER: Upload only what changed since the last flip.
+    tig_video_dirty_upload(&tig_video_ui_dirty, tig_video_state.texture, tig_video_state.surface);
 
     SDL_RenderClear(tig_video_state.renderer);
 
@@ -317,11 +400,18 @@ int tig_video_flip(void)
         && tig_video_state.world_visible
         && tig_video_state.world_suppressed == 0) {
         SDL_FRect dst;
+        static int frames_since_full;
 
-        SDL_UpdateTexture(tig_video_state.world_texture,
-            NULL,
-            tig_video_state.world_buffer->surface->pixels,
-            tig_video_state.world_buffer->surface->pitch);
+        // REMASTER: Upload only what changed, and all of it now and then.
+        if (++frames_since_full >= TIG_VIDEO_WORLD_FULL_INTERVAL) {
+            tig_video_world_dirty.full = true;
+        }
+        if (tig_video_world_dirty.full) {
+            frames_since_full = 0;
+        }
+        tig_video_dirty_upload(&tig_video_world_dirty,
+            tig_video_state.world_texture,
+            tig_video_state.world_buffer->surface);
 
         dst.x = 0.0f;
         dst.y = 0.0f;
@@ -1571,6 +1661,10 @@ bool tig_video_window_create(TigInitInfo* init_info)
     tig_video_state.texture = texture;
     tig_video_state.surface = surface;
 
+    // REMASTER: New textures, upload everything on the next flip.
+    tig_video_ui_dirty.full = true;
+    tig_video_world_dirty.full = true;
+
     stru_610388.x = 0;
     stru_610388.y = 0;
     stru_610388.width = init_info->width;
@@ -1856,11 +1950,13 @@ void tig_video_world_size(int* width_ptr, int* height_ptr)
 void tig_video_world_buffer_set(TigVideoBuffer* video_buffer)
 {
     tig_video_state.world_buffer = video_buffer;
+    tig_video_world_dirty.full = true; // REMASTER: new buffer, upload all of it
 }
 
 void tig_video_world_visible_set(bool visible)
 {
     tig_video_state.world_visible = visible;
+    tig_video_world_dirty.full = true; // REMASTER: changes were not uploaded while hidden
 }
 
 // Hides the world layer while something takes over the whole screen
@@ -1871,6 +1967,7 @@ void tig_video_world_suppress(bool suppress)
         tig_video_state.world_suppressed++;
     } else if (tig_video_state.world_suppressed > 0) {
         tig_video_state.world_suppressed--;
+        tig_video_world_dirty.full = true; // REMASTER: changes were not uploaded while hidden
     }
 }
 
