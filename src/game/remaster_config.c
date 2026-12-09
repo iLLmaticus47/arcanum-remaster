@@ -25,6 +25,9 @@ void remaster_config_load(void)
     remaster_config.ui_hd = false;
     remaster_config.sharpen = 0.6f;
     remaster_config.text_scale = 1.5f;
+    remaster_config.bloom = 0.65f;
+    remaster_config.atmosphere = 0.65f;
+    remaster_config.vignette = 0.35f;
 
     stream = fopen(REMASTER_CONFIG_PATH, "rt");
     if (stream == NULL) {
@@ -96,6 +99,42 @@ void remaster_config_parse_line(char* line)
         return;
     }
 
+    if (SDL_strcasecmp(key, "Bloom") == 0) {
+        if (SDL_strcasecmp(value, "off") == 0) {
+            remaster_config.bloom = 0.0f;
+        } else {
+            number = strtof(value, &end);
+            if (end != value && number >= 0.0f && number <= 1.0f) {
+                remaster_config.bloom = number;
+            }
+        }
+        return;
+    }
+
+    if (SDL_strcasecmp(key, "Atmosphere") == 0) {
+        if (SDL_strcasecmp(value, "off") == 0) {
+            remaster_config.atmosphere = 0.0f;
+        } else {
+            number = strtof(value, &end);
+            if (end != value && number >= 0.0f && number <= 1.0f) {
+                remaster_config.atmosphere = number;
+            }
+        }
+        return;
+    }
+
+    if (SDL_strcasecmp(key, "Vignette") == 0) {
+        if (SDL_strcasecmp(value, "off") == 0) {
+            remaster_config.vignette = 0.0f;
+        } else {
+            number = strtof(value, &end);
+            if (end != value && number >= 0.0f && number <= 1.0f) {
+                remaster_config.vignette = number;
+            }
+        }
+        return;
+    }
+
     if (SDL_strcasecmp(key, "Filter") == 0) {
         if (SDL_strcasecmp(value, "smooth") == 0) {
             remaster_config.filter = 1;
@@ -162,6 +201,18 @@ void remaster_config_write_default(void)
           "; Sharpen: restores detail lost when the world is stretched (smooth filter\n"
           "; only). 0 = off, 1 = strongest; 0.6 is the default.\n"
           "Sharpen = 0.6\n"
+          "\n"
+          "; Bloom: light-aware glow for lamps, fire and spells (smooth filter only).\n"
+          "; 0 = off, 1 = strongest; 0.65 is the default.\n"
+          "Bloom = 0.65\n"
+          "\n"
+          "; Atmosphere: subtle contrast, vibrance, steampunk split-tone and debanding\n"
+          "; on the world layer (smooth filter only). 0 = off, 1 = strongest; 0.65 default.\n"
+          "Atmosphere = 0.65\n"
+          "\n"
+          "; Vignette: gentle edge darkening on the world viewport (smooth filter only).\n"
+          "; 0 = off, 1 = strongest; 0.35 is the default.\n"
+          "Vignette = 0.35\n"
           "\n"
           "; UiHD: draw the interface at twice its size internally (sharp text, and\n"
           "; HD interface art if you built it). on / off\n"

@@ -28,6 +28,11 @@ typedef struct RemasterConfig {
 
     // How many times larger the dialogue options are drawn (1 = original).
     float text_scale;
+
+    // World post-processing (GPU smooth filter only, 0 = off .. 1 = strongest).
+    float bloom;
+    float atmosphere;
+    float vignette;
 } RemasterConfig;
 
 void remaster_config_load(void);

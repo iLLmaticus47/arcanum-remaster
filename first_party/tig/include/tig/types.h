@@ -153,6 +153,12 @@ typedef struct TigInitInfo {
     // REMASTER: Strength of the contrast-adaptive sharpening of the world layer
     // with the smooth filter (0 = off, 1 = strongest).
     float sharpen;
+
+    // REMASTER: World post-processing settings (smooth GPU renderer only,
+    // 0 = off .. 1 = strongest).
+    float bloom;
+    float atmosphere;
+    float vignette;
 } TigInitInfo;
 
 #ifdef __cplusplus

@@ -317,6 +317,30 @@ int main(int argc, char** argv)
             }
         }
 
+        // REMASTER: World post-processing (remaster.ini `Bloom`, `Atmosphere`,
+        // `Vignette`, overridden by `-bloom:`, `-atmosphere:`, `-vignette:`).
+        init_info.bloom = remaster_config->bloom;
+        {
+            const char* arg = strstr(lpCmdLine, "-bloom:");
+            if (arg != NULL) {
+                init_info.bloom = strncmp(arg + 7, "off", 3) == 0 ? 0.0f : SDL_clamp((float)atof(arg + 7), 0.0f, 1.0f);
+            }
+        }
+        init_info.atmosphere = remaster_config->atmosphere;
+        {
+            const char* arg = strstr(lpCmdLine, "-atmosphere:");
+            if (arg != NULL) {
+                init_info.atmosphere = strncmp(arg + 12, "off", 3) == 0 ? 0.0f : SDL_clamp((float)atof(arg + 12), 0.0f, 1.0f);
+            }
+        }
+        init_info.vignette = remaster_config->vignette;
+        {
+            const char* arg = strstr(lpCmdLine, "-vignette:");
+            if (arg != NULL) {
+                init_info.vignette = strncmp(arg + 10, "off", 3) == 0 ? 0.0f : SDL_clamp((float)atof(arg + 10), 0.0f, 1.0f);
+            }
+        }
+
         // REMASTER: HD interface buffers (remaster.ini `UiHD`, `-uihd:on|off`).
         init_info.ui_hd = remaster_config->ui_hd;
         if (strstr(lpCmdLine, "-uihd:on") != NULL) {
