@@ -482,6 +482,10 @@ int tig_video_flip(void)
         }
     }
 
+    // REMASTER: Clear to black whatever draw color an earlier pass left set:
+    // where neither layer covers the screen (around the 800x600 main menu)
+    // the clear color shows.
+    SDL_SetRenderDrawColor(tig_video_state.renderer, 0, 0, 0, SDL_ALPHA_OPAQUE);
     SDL_RenderClear(tig_video_state.renderer);
 
     // REMASTER: Draw the world layer first, stretched to the whole screen
@@ -1954,6 +1958,9 @@ static void tig_video_world_post_init(SDL_Renderer* renderer, SDL_GPUDevice* dev
     SDL_SetRenderTarget(renderer, tig_video_state.world_normal_tex);
     SDL_RenderClear(renderer);
     SDL_SetRenderTarget(renderer, NULL);
+    // REMASTER: Back to black: `tig_video_flip` clears the screen with the
+    // draw color, and the flat-normal colour showed around the main menu.
+    SDL_SetRenderDrawColor(renderer, 0, 0, 0, 255);
 
     SDL_zero(sci);
     sci.min_filter = SDL_GPU_FILTER_LINEAR;
