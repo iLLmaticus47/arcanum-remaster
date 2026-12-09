@@ -110,6 +110,48 @@ void trap_exit(void)
     mes_unload(trap_mes_file);
 }
 
+// REMASTER: Sense Hidden (spell or scroll) promises to reveal traps and
+// trapped objects in the vicinity, but the original engine only spotted a
+// trap when the caster was about to step onto it or used the trapped object.
+// While the local PC has OSF_DETECTING_TRAPS, check the objects on screen
+// around the PC a few times a second. trap_attempt_spot succeeds without a
+// skill roll while the flag is set, and marks the trap with the existing
+// OF_TRAP_SPOTTED flag, so the save format does not change.
+void trap_ping(tig_timestamp_t timestamp)
+{
+    static tig_timestamp_t last_check;
+    int64_t pc_obj;
+    ObjectList objects;
+    ObjectNode* node;
+    int spotted = 0;
+
+    if (tig_timer_between(last_check, timestamp) < 500) {
+        return;
+    }
+    last_check = timestamp;
+
+    pc_obj = player_get_local_pc_obj();
+    if (pc_obj == OBJ_HANDLE_NULL
+        || !magictech_check_env_sf(OSF_DETECTING_TRAPS)) {
+        return;
+    }
+
+    object_list_vicinity(pc_obj,
+        OBJ_TM_TRAP | OBJ_TM_PORTAL | OBJ_TM_CONTAINER | OBJ_TM_SCENERY,
+        &objects);
+    for (node = objects.head; node != NULL; node = node->next) {
+        if (!trap_is_spotted(pc_obj, node->obj)
+            && trap_attempt_spot(pc_obj, node->obj)) {
+            spotted++;
+        }
+    }
+    object_list_destroy(&objects);
+
+    if (spotted != 0) {
+        tig_debug_printf("Trap: Sense Hidden revealed %d trap(s) nearby\n", spotted);
+    }
+}
+
 // 0x4BBDD0
 int trap_type(int64_t obj)
 {

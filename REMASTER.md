@@ -244,6 +244,15 @@ source (32-bit).
   Options > Video > "WASD Movement" (on by default; `wasd movement` in `arcanum.cfg`).
 - Options > Video: the remaster's own controls are titled in code (slot 205 of `options_ui.mes`,
   used by "Town Map Labels", still says "Dynamic Shadows").
+- Sense Hidden (the spell or its scroll) now reveals the traps and trapped doors and chests
+  around the character, as its description says. The original engine only spotted a trap
+  while the flag was on when the character was about to step onto it or used the trapped
+  object, so after reading the scroll nothing showed up. While the local player has
+  `OSF_DETECTING_TRAPS`, the Trap module's new ping (`trap_ping`, twice a second) goes over
+  the traps, doors, chests and scenery on screen around the player and calls
+  `trap_attempt_spot`, which succeeds without a roll while the flag is on. It marks them with
+  the original `OF_TRAP_SPOTTED` flag (drawn, eye candy, "You have spotted a trap!", avoided
+  by path-finding), so saves are unchanged.
 - Test mode `-roundtrip:<dst slot>:<save>`: loads a save, writes it back and exits.
 - Developer switch `-autoload:<save>` (must be last): loads a save straight from the main menu.
 
@@ -339,7 +348,7 @@ Way in and way out (also done by `Convert-VormantownData.ps1`):
   passes the save test.
 - Developer switch: `ARCANUM_DEV_TELEPORT=<map>,<x>,<y>` (environment variable, map as in
   `maplist.mes`) puts the player there right after `-autoload:` (`remaster_dev_after_autoload`).
-  Only the player moves; followers stay where they were.
+  Followers come along, as with any teleport (except those told to wait).
 - Developer switch: `ARCANUM_DEV_SCRIPT=<script>` runs line 0 of that script right after
   `-autoload:`, with the player as triggerer and attachee, and logs the result.
 - Developer switch: `ARCANUM_DEV_USE=<x>,<y>` has the player use whatever has a use script on
@@ -350,6 +359,10 @@ Way in and way out (also done by `Convert-VormantownData.ps1`):
   player as the killer through `combat_dmg`, so death scripts, experience, alignment and the
   logbook work as after a fight. Followers and peaceful NPCs are left alone. Only NPCs in
   memory count (a far sector's own NPCs load with it).
+- Developer switch: `ARCANUM_DEV_CAST=<spell>` casts that spell (spell number, e.g. 8 for Sense
+  Hidden) on the player once the game has started after `-autoload:`
+  (`remaster_dev_before_main_loop`), free and as a scroll would: the player is the caster but
+  not the source, so the spell's minimum Intelligence and Willpower do not apply.
 - Zone exits checked in the game this way, from a save made in Vormantown: the 17 exits
   without conditions (town, mansion, laboratory, sewers, elf island, tree-top, final chamber,
   dwarf island, dwarf levels 1-3) each land on their target tile; the two boats (quests

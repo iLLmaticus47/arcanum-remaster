@@ -31,5 +31,6 @@ bool trap_is_trap_device(int64_t obj);
 int64_t get_trap_at_location(int64_t loc);
 void trap_invoke(int64_t triggerer_obj, int64_t attachee_obj);
 bool trap_script_execute(ScriptInvocation* invocation);
+void trap_ping(tig_timestamp_t timestamp); // REMASTER: Sense Hidden reveals traps in the vicinity
 
 #endif /* ARCANUM_GAME_TRAP_H_ */

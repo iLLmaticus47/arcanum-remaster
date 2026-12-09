@@ -610,6 +610,9 @@ int main(int argc, char** argv)
         (int)LOCATION_GET_Y(pc_starting_location));
     tig_debug_printf("%s\n", msg);
 
+    // REMASTER: Developer spell cast after autoload (`ARCANUM_DEV_CAST`).
+    remaster_dev_before_main_loop();
+
     main_loop();
 
     gameuilib_mod_unload();

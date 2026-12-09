@@ -19,6 +19,7 @@
 #include <tig/tig.h>
 
 #include "game/location.h"
+#include "game/magictech.h"
 #include "game/obj.h"
 #include "game/obj_file.h"
 #include "game/ai.h"
@@ -665,6 +666,9 @@ bool remaster_vtconvert(const char* src_dir, const char* dst_dir)
 // `ARCANUM_DEV_CLEAR=kill` kills those that would attack the player on sight
 // (`ai_check_kos`), with the player as the killer: death scripts, experience,
 // alignment and the logbook as after a fight. Followers are never touched.
+// `ARCANUM_DEV_CAST=<spell>` casts that spell (spell.mes number, e.g. 8 for
+// Sense Hidden) on the player, free and as a scroll would (see
+// remaster_dev_before_main_loop).
 // -----------------------------------------------------------------------------
 
 static void remaster_dev_clear(bool kill)
@@ -821,4 +825,31 @@ void remaster_dev_after_autoload(void)
     if (value != NULL) {
         remaster_dev_clear(SDL_strcasecmp(value, "kill") == 0);
     }
+}
+
+// REMASTER: `ARCANUM_DEV_CAST` runs here, once the main menu has closed:
+// a spell cast while it is still open loses its casting animation, and with
+// it the spell.
+void remaster_dev_before_main_loop(void)
+{
+    const char* value;
+    int64_t pc_obj;
+    int spell;
+    MagicTechInvocation mt_invocation;
+
+    value = SDL_getenv("ARCANUM_DEV_CAST");
+    pc_obj = player_get_local_pc_obj();
+    if (value == NULL || pc_obj == OBJ_HANDLE_NULL) {
+        return;
+    }
+
+    spell = atoi(value);
+    // As a scroll would: the player is the parent, but not the source, so
+    // the spell's minimum Intelligence and Willpower do not apply.
+    magictech_invocation_init(&mt_invocation, pc_obj, spell);
+    sub_4440E0(OBJ_HANDLE_NULL, &(mt_invocation.source_obj));
+    sub_4440E0(pc_obj, &(mt_invocation.target_obj));
+    mt_invocation.flags |= MAGICTECH_INVOCATION_FREE;
+    magictech_invocation_run(&mt_invocation);
+    tig_debug_printf("dev cast: spell %d on the player\n", spell);
 }
