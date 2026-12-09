@@ -257,9 +257,32 @@ result.
   of bitmaps, so they are written only with `-IncludeTownmaps`; the finished mod will keep
   them compressed in its archive.
 
-Still to do: the ship captain at the Tarant docks and the way back, a single-player ending for
-script 46 (it ends the game in multiplayer), Priscilla Penn hired in town, enemies scaled to
-the character's level, packing as an archive, and a full playthrough with the save test.
+Way in and way out (also done by `Convert-VormantownData.ps1`):
+
+- In: Arcanum's ship captain (script and dialogue 1749) gets a question about Vormantown after
+  his greeting's exit, so in a crowded greeting (the game shows at most 5 options) it is the
+  new question that drops out, never the exit. Lines 27 on move up by 10 to make room, with
+  every response, `fl` action and script dialog line that points to them. The question runs
+  a new script line, `IF (attachee) within 50 tiles of 62183,65730 THEN dialog 29 ELSE
+  dialog 34`: at the Tarant docks the captain names the fare (200 coin) and the voyage is a
+  copy of his own Tarant voyage with the destination changed to 5081 at 1916,134; at any other
+  port he sends the player to Tarant. His local flags can't tell the ports apart: `SAT_DIALOG`
+  writes the script's counters over its local flags (original engine behaviour, kept), and in
+  real saves the Tarant captain reads as the Caladon one (flag 4, not flag 21).
+- Out: the elven ship captain on the Vormantown pier (script and dialogue 20) offers "passage
+  back to Tarant" on the Tarant packet for 200 coin: a copy of the Tarant voyage, unchanged.
+- Repaired Vormantown dialogue lines that pointed to missing lines (Qinar 99, Veryk 131-132,
+  Priscilla 225-226 and her `jo` line).
+- Checked in the game: Tarant docks → captain → Vormantown (map 82 in the save) → elven
+  captain → Tarant docks; names show, fares are taken, a save made in Vormantown loads and
+  passes the save test.
+- Developer switch: `ARCANUM_DEV_TELEPORT=<map>,<x>,<y>` (environment variable, map as in
+  `maplist.mes`) puts the player there right after `-autoload:` (`remaster_dev_after_autoload`).
+  Only the player moves; followers stay where they were.
+
+Still to do: a single-player ending for script 46 (it ends the game in multiplayer), Priscilla
+Penn hired in town, enemies scaled to the character's level, packing as an archive, and a full
+playthrough with the save test.
 
 ## Save compatibility test
 
@@ -271,5 +294,14 @@ against the original game by hand.
 .\remaster\tools\Test-SaveRoundtrip.ps1 -Baseline   # once, with a verified build
 .\remaster\tools\Test-SaveRoundtrip.ps1             # after every change; must print PASS
 ```
+
+Noise the test allows: the Anim module is compared by size only (it holds memory pointers),
+and in the TimeEvent module the 22 bytes after the type of an empty object parameter
+(`OID_TYPE_NULL`) may differ. `object_save_obj_handle_safe` writes the whole `ObjectID` with
+only its type set, so those bytes are whatever was on the stack (the original engine does the
+same; the loader never reads them). The test parses the events with the parameter layout of
+each event type from `src/game/timeevent.c` and lets only those bytes differ, and only where
+both saves hold an empty parameter. Without this, saves with such events (dead bodies
+decaying, for one) failed against a baseline made by the same build.
 
 `remaster/tools/Expand-ArcanumSave.ps1` unpacks a save archive (`.tfai`/`.tfaf`) into a folder.

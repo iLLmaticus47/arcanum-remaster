@@ -21,6 +21,7 @@
 #include "game/portrait.h"
 #include "game/proto.h"
 #include "game/reaction.h"
+#include "game/remaster_vtdump.h"
 #include "game/script.h"
 #include "game/snd.h"
 #include "game/stat.h"
@@ -1759,6 +1760,8 @@ bool mainmenu_ui_handle(void)
             strncpy(slot, mainmenu_ui_autoload_name, 8);
             slot[8] = '\0';
             sub_5432B0(slot);
+            // REMASTER: Developer teleport after autoload (`ARCANUM_DEV_TELEPORT`).
+            remaster_dev_after_autoload();
             if (mainmenu_ui_gsi_loaded) {
                 gamelib_saveinfo_exit(&mainmenu_ui_gsi);
                 mainmenu_ui_gsi_loaded = false;

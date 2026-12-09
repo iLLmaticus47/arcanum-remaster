@@ -131,7 +131,7 @@ $n = 0
 foreach ($k in $vt.Keys) {
     if ($k -notmatch '^townmap\\([^\\]+)\\') { continue }
     if ($arcTownmaps.ContainsKey($Matches[1])) { throw "Town map folder '$($Matches[1])' exists in Arcanum" }
-    Write-Out $k (Read-Bytes $vt $k)
+    if ($IncludeTownmaps) { Write-Out $k (Read-Bytes $vt $k) }
     $n++
 }
 if ($IncludeTownmaps) { "townmap: $n files" } else { "townmap: $n files checked (not written, see -IncludeTownmaps)" }
@@ -195,3 +195,177 @@ foreach ($k in ($vt.Keys | Where-Object { $_ -match '^dlg\\.*\.dlg$' } | Sort-Ob
     Write-Out $k $text
 }
 "dlg: $dlgQuests quest codes"
+
+# --- Way in and way out ------------------------------------------------------
+# In: the generic ship captain (script and dialogue 1749) gets a Vormantown
+# option. Its greeting options run up to the exit at line 26 with the next
+# line (27) taken, and a line's options are the following entries up to the
+# next NPC line, so every line from 27 on moves up by 10, with everything that
+# points to them: responses, "fl" actions and the script's dialog lines. The
+# new options come after the exit: the game shows at most 5 options, so in a
+# crowded greeting they drop out rather than the exit.
+# Only the Tarant captain sails there. His local flags can't tell (flag 21 is
+# "in Tarant"), because SAT_DIALOG writes the script's counters over its local
+# flags (original engine behaviour; the Tarant captain in real saves reads as
+# the Caladon one). So the option runs a new script line that checks where the
+# captain stands: near the Tarant docks it opens the fare (29), anywhere else
+# the captain sends the player to Tarant (34). The voyage itself is a copy of
+# the existing Tarant voyage (line 20) with the destination changed.
+# Out: the elven ship captain on the Vormantown pier (script and dialogue 20)
+# signals the Tarant packet: a copy of the same voyage line, unchanged.
+
+$SAT_DIALOG = 4
+$SAT_FADE_AND_TELEPORT = 102
+$SCT_OBJ_WITHIN_RANGE = 34
+$SFO_ATTACHEE = 1
+$tarantDocks = @(62183, 65730)   # where the Tarant voyage lands, next to his ship
+$tarantRange = 50
+$lineShiftFrom = 27
+$lineShift = 10
+$fare = 200
+
+function Add-ScriptLines([byte[]] $b, [byte[][]] $lines) {
+    $count = [BitConverter]::ToInt32($b, 52)
+    $out = New-Object byte[] (64 + ($count + $lines.Count) * 0x84)
+    [Array]::Copy($b, $out, 64 + $count * 0x84)
+    for ($i = 0; $i -lt $lines.Count; $i++) { $lines[$i].CopyTo($out, 64 + ($count + $i) * 0x84) }
+    [BitConverter]::GetBytes([int]($count + $lines.Count)).CopyTo($out, 52)
+    $max = [BitConverter]::ToInt32($b, 56)
+    if ($max -lt $count + $lines.Count) { [BitConverter]::GetBytes([int]($count + $lines.Count)).CopyTo($out, 56) }
+    return ,$out
+}
+function Get-ScriptLine([byte[]] $b, [int] $i) {
+    $line = New-Object byte[] 0x84
+    [Array]::Copy($b, 64 + $i * 0x84, $line, 0, 0x84)
+    return ,$line
+}
+function Set-ActionValue([byte[]] $line, [int] $op, [int] $value) {
+    if ($line[44 + 4 + $op] -ne $SVT_NUMBER) { throw "Operand $op is not a number" }
+    [BitConverter]::GetBytes($value).CopyTo($line, 44 + 12 + 4 * $op)
+}
+
+$captainScr = Read-Bytes $arc 'scr\01749ship_captain.scr'
+$voyage = Get-ScriptLine $captainScr 20     # Tarant: FADE_AND_TELEPORT(time, sound, movie, pc, 5000, 62183, 65730)
+$voyageEnd = Get-ScriptLine $captainScr 21  # RETURN_AND_SKIP_DEFAULT
+if ([BitConverter]::ToInt32($voyage, 44) -ne $SAT_FADE_AND_TELEPORT -or [BitConverter]::ToInt32($voyage, 44 + 12 + 16) -ne 5000) { throw "Captain script line 20 is not the Tarant voyage" }
+$newLine = [int]([BitConverter]::ToInt32($captainScr, 52))
+
+# Captain's own dialog lines from line 27 on move with the dialogue.
+$count = [BitConverter]::ToInt32($captainScr, 52)
+$dialogRefs = 0
+for ($i = 0; $i -lt $count; $i++) {
+    foreach ($a in @((64 + $i * 0x84 + 44), (64 + $i * 0x84 + 88))) {
+        if ([BitConverter]::ToInt32($captainScr, $a) -eq $SAT_DIALOG) {
+            if (Set-Operand $captainScr $a 0 $lineShiftFrom 100000 $lineShift) { $dialogRefs++ }
+        }
+    }
+}
+$toVormantown = [byte[]]$voyage.Clone()
+Set-ActionValue $toVormantown 4 5081
+Set-ActionValue $toVormantown 5 1916
+Set-ActionValue $toVormantown 6 134
+# IF (attachee) is within 50 tiles of the Tarant docks THEN dialog 29 ELSE dialog 34
+$atTarant = New-Object byte[] 0x84
+[BitConverter]::GetBytes([int]$SCT_OBJ_WITHIN_RANGE).CopyTo($atTarant, 0)
+$atTarant[4] = $SFO_ATTACHEE; $atTarant[5] = $SVT_NUMBER; $atTarant[6] = $SVT_NUMBER; $atTarant[7] = $SVT_NUMBER
+[BitConverter]::GetBytes([int]$tarantRange).CopyTo($atTarant, 12 + 4)
+[BitConverter]::GetBytes([int]$tarantDocks[0]).CopyTo($atTarant, 12 + 8)
+[BitConverter]::GetBytes([int]$tarantDocks[1]).CopyTo($atTarant, 12 + 12)
+foreach ($at in @(@(44, 29), @(88, 34))) {
+    [BitConverter]::GetBytes([int]$SAT_DIALOG).CopyTo($atTarant, $at[0])
+    $atTarant[$at[0] + 4] = $SVT_NUMBER
+    [BitConverter]::GetBytes([int]$at[1]).CopyTo($atTarant, $at[0] + 12)
+}
+$checkLine = $newLine + 2
+$captainScr = Add-ScriptLines $captainScr @($toVormantown, $voyageEnd, $atTarant)
+Write-Out 'scr\01749ship_captain.scr' $captainScr
+"scr\01749ship_captain.scr: $dialogRefs dialog lines moved, voyage to Vormantown at line $newLine, Tarant check at line $checkLine"
+
+# Dialogue entries by number; written back sorted, as the game reads them.
+function Read-Dialog([string] $text) {
+    # A plain hashtable: an [ordered] one would read $entries[26] as a position.
+    $entries = @{}
+    foreach ($m in $dlgLine.Matches($text)) {
+        $entries[[int]$m.Groups[1].Value] = @($m.Groups[2].Value, $m.Groups[3].Value, $m.Groups[4].Value, $m.Groups[5].Value, $m.Groups[6].Value, $m.Groups[7].Value)
+    }
+    return $entries
+}
+function Write-Dialog([string] $name, $entries) {
+    $lines = foreach ($n in ($entries.Keys | Sort-Object)) { $f = $entries[$n]; "{$n}{$($f[0])}{$($f[1])}{$($f[2])}{$($f[3])}{$($f[4])}{$($f[5])}" }
+    Write-Out $name (($lines -join "`r`n") + "`r`n")
+}
+function Add-DialogLine($entries, [int] $n, [string] $text, [string] $female, [string] $iq, [string] $cond, [string] $response, [string] $action) {
+    if ($entries.Contains($n)) { throw "Dialogue line $n is taken" }
+    $entries[$n] = @($text, $female, $iq, $cond, $response, $action)
+}
+
+$captainText = Read-Text $arc 'dlg\01749ship_captain.dlg'
+$old = Read-Dialog $captainText
+if ($old.Count -ne ($dlgLine.Matches($captainText)).Count) { throw "Duplicate dialogue lines" }
+$captain = @{}
+$moved = 0
+foreach ($n in $old.Keys) {
+    $f = [string[]]$old[$n].Clone()
+    if ($f[4] -match '^\s*(\d+)\s*$' -and [int]$Matches[1] -ge $lineShiftFrom) { $f[4] = [string]([int]$Matches[1] + $lineShift); $moved++ }
+    $f[5] = [regex]::Replace($f[5], '(?<![a-z])fl(\s*)(\d+)', { param($m) if ([int]$m.Groups[2].Value -ge $lineShiftFrom) { $script:moved++; 'fl' + $m.Groups[1].Value + ([int]$m.Groups[2].Value + $lineShift) } else { $m.Value } })
+    $captain[$(if ($n -ge $lineShiftFrom) { $n + $lineShift } else { $n })] = $f
+}
+if ($old[26][0] -ne 'E:') { throw "Captain dialogue line 26 is not the greeting's exit" }
+Add-DialogLine $captain 27 "I have heard tell of a town called Vormantown, across the sea. Can you take me there?" "" "5" "" "-$checkLine" ""
+Add-DialogLine $captain 28 "Me hear of Vor-man town. You take me dere?" "" "-4" "" "-$checkLine" ""
+$npc = "Vormantown... Aye, I know the place. A rough little port on the far shore, full of dwarves, elves and folk who'd rather not be found. I put in there now and again. It'll cost ye $fare coin for the lot of ye."
+Add-DialogLine $captain 29 $npc $npc "" "" "" ""
+Add-DialogLine $captain 30 "Here is the money. Let us sail." "" "5" "`$`$ $fare" "-$newLine" "`$`$ -$fare"
+Add-DialogLine $captain 31 "Me pay! We go!" "" "-4" "`$`$ $fare" "-$newLine" "`$`$ -$fare"
+Add-DialogLine $captain 32 "I would like to go somewhere else." "" "5" "" "$($lineShiftFrom + $lineShift)" ""
+Add-DialogLine $captain 33 "E:" "" "1" "" "0" ""
+$npc = "Vormantown? Aye, I know of it, but I don't sail there from this port. Ships for Vormantown leave from the Tarant docks."
+Add-DialogLine $captain 34 $npc $npc "" "" "" ""
+Add-DialogLine $captain 35 "Then let us speak of something else." "" "5" "" "1" ""
+Add-DialogLine $captain 36 "Okay." "" "-4" "" "1" ""
+Write-Dialog 'dlg\01749ship_captain.dlg' $captain
+"dlg\01749ship_captain.dlg: $moved references moved, Vormantown option added"
+
+# The way back, on the elven ship captain in Vormantown.
+$elfScr = [IO.File]::ReadAllBytes((Join-Path $OutDir 'scr\00020elven_ship_captain.scr'))
+$backLine = [BitConverter]::ToInt32($elfScr, 52)
+$elfScr = Add-ScriptLines $elfScr @($voyage, $voyageEnd)
+Write-Out 'scr\00020elven_ship_captain.scr' $elfScr
+
+$elf = Read-Dialog ([IO.File]::ReadAllText((Join-Path $OutDir 'dlg\00020elven_ship_captain.dlg'), $enc))
+if ($elf[6][0] -ne 'E:') { throw "Elven captain dialogue line 6 is not the greeting's exit" }
+$elf.Remove(6)
+Add-DialogLine $elf 6 "I need passage back to Tarant." "" "5" "" "22" ""
+Add-DialogLine $elf 7 "Me go back Tarant?" "" "-4" "" "22" ""
+Add-DialogLine $elf 8 "E:" "" "1" "" "0" ""
+$npc = "Not on this ship. But the Tarant packet calls at this pier, and I can signal her for ye. Her captain takes $fare coin for the crossing."
+Add-DialogLine $elf 22 $npc $npc "" "" "" ""
+Add-DialogLine $elf 23 "Signal her, please. Here is the fare." "" "5" "`$`$ $fare" "-$backLine" "`$`$ -$fare"
+Add-DialogLine $elf 24 "Me pay! Me go home!" "" "-4" "`$`$ $fare" "-$backLine" "`$`$ -$fare"
+Add-DialogLine $elf 25 "Not yet." "" "5" "" "1" ""
+Add-DialogLine $elf 26 "E:" "" "1" "" "0" ""
+Write-Dialog 'dlg\00020elven_ship_captain.dlg' $elf
+"dlg\00020elven_ship_captain.dlg: way back to Tarant at script line $backLine"
+
+# --- Fixes to Vormantown's own dialogues -------------------------------------
+# Responses that lead to lines the files do not have (the game's -dialogcheck
+# reports them). Each is pointed where the matching line beside it goes.
+
+function Repair-DialogLine([string] $name, [int] $n, [string] $oldResponse, [string] $newResponse, [string] $oldAction, [string] $newAction) {
+    $path = Join-Path $OutDir $name
+    $d = Read-Dialog ([IO.File]::ReadAllText($path, $enc))
+    $f = $d[$n]
+    if ($null -eq $f -or $f[4] -ne $oldResponse -or $f[5] -ne $oldAction) { throw "$name line $n is not as expected" }
+    $f[4] = $newResponse
+    $f[5] = $newAction
+    Write-Dialog $name $d
+}
+# Qin'ar: "Perhaps I could be of assistance?" when someone else already took the job: 120 -> 122, as line 101.
+Repair-DialogLine 'dlg\00012qinar.dlg' 99 '120' '122' '' ''
+# Veryk: "Done." / "Okay!" in the same case went to an exit line: -> 125, his directions, as in the main branch.
+Repair-DialogLine 'dlg\00013veryk.dlg' 131 '127' '125' '' ''
+Repair-DialogLine 'dlg\00013veryk.dlg' 132 '127' '125' '' ''
+# Priscilla: "So you'll join me again?" went to missing lines 278/281: as line 259, "Will you join me?".
+Repair-DialogLine 'dlg\00027priscilla_penn.dlg' 225 '278' '263' 'jo 0 281' 'jo 0 266'
+Repair-DialogLine 'dlg\00027priscilla_penn.dlg' 226 '278' '263' 'jo 0 281' 'jo 0 266'
+"dlg: 5 Vormantown dialogue lines repaired"

@@ -16,7 +16,10 @@
     * data.sav is split into its save modules (using the engine log) and each module must be
       byte-identical, except the Anim module, which is compared by size only: it is a raw dump of
       structs that contain memory pointers, so its bytes change from run to run (the original
-      engine does the same; pointers are rebuilt on load).
+      engine does the same; pointers are rebuilt on load);
+    * in the TimeEvent module, the 22 bytes after the type of an empty object parameter
+      (OID_TYPE_NULL in both saves) may differ: they are uninitialized stack memory that the
+      loader never reads (see Get-TimeEventNullIdNoise).
 
   Why not compare the roundtrip output with the input save? Loading always schedules a clock tick
   and some animation events that would run on the first frame of real play. The roundtrip saves
@@ -69,6 +72,68 @@ function Test-SameBytes([byte[]] $x, [byte[]] $y, [int] $from, [int] $to) {
     return -1
 }
 
+# TimeEvent noise. An event parameter that holds no object is written as an ObjectID with type
+# OID_TYPE_NULL (0) whose other 22 bytes are uninitialized stack memory
+# (object_save_obj_handle_safe; the original engine does the same). The loader never reads them,
+# so they change from run to run. Get-TimeEventNullIdNoise parses the module with the parameter
+# layout of each event type, taken from src/game/timeevent.c, and returns those byte offsets.
+$timeEventTypeFlags = $null
+function Get-TimeEventTypeFlags {
+    if ($script:timeEventTypeFlags) { return , $script:timeEventTypeFlags }
+    $src = Join-Path $PSScriptRoot "..\..\src\game\timeevent.c"
+    $flagVal = @{ P0_INT = 0x1; P0_OBJ = 0x2; P0_LOC = 0x4; P1_INT = 0x8; P1_OBJ = 0x10; P1_LOC = 0x20
+        P2_INT = 0x40; P2_OBJ = 0x80; P2_LOC = 0x100; P3_INT = 0x200; P3_OBJ = 0x400; P3_LOC = 0x800
+        P0_FLOAT = 0x1000; P1_FLOAT = 0x2000; P2_FLOAT = 0x4000; P3_FLOAT = 0x8000 }
+    $flags = New-Object System.Collections.Generic.List[int]
+    foreach ($l in Get-Content $src) {
+        if ($l -match '^\s*/\*\s*TIMEEVENT_TYPE_\w+ \*/ \{ "[^"]*", \w+, ([^,]+),') {
+            $f = 0
+            foreach ($t in ($matches[1] -split '\|')) {
+                $t = $t.Trim()
+                if ($t -match '^\d+$') { $f = $f -bor [int]$t } elseif ($flagVal.ContainsKey($t)) { $f = $f -bor $flagVal[$t] }
+            }
+            $flags.Add($f)
+        }
+    }
+    $script:timeEventTypeFlags = $flags.ToArray()
+    return , $script:timeEventTypeFlags
+}
+
+function Get-TimeEventNullIdNoise([byte[]] $x, [int] $start, [int] $end) {
+    $flags = Get-TimeEventTypeFlags
+    $noise = New-Object System.Collections.Generic.HashSet[int]
+    $p = $start + 24   # real, game and animation clocks
+    for ($list = 0; $list -lt 3; $list++) {
+        $count = [BitConverter]::ToInt32($x, $p); $p += 4
+        for ($n = 0; $n -lt $count; $n++) {
+            $type = [BitConverter]::ToInt32($x, $p + 8); $p += 12
+            if ($type -lt 0 -or $type -ge $flags.Length) { return $null }
+            $f = $flags[$type]
+            for ($k = 0; $k -lt 4; $k++) {
+                if ($f -band (1 -shl (3 * $k))) { $p += 4 }
+                elseif ($f -band (2 -shl (3 * $k))) {
+                    if ([BitConverter]::ToInt16($x, $p) -eq 0) { for ($i = 2; $i -lt 24; $i++) { [void]$noise.Add($p + $i) } }
+                    $p += 36   # ObjectID, location, map
+                }
+                elseif ($f -band (4 -shl (3 * $k))) { $p += 8 }
+                elseif ($f -band (0x1000 -shl $k)) { $p += 4 }
+            }
+            if ($p -gt $end) { return $null }
+        }
+    }
+    if ($p -ne $end) { return $null }
+    return , $noise
+}
+
+function Test-TimeEventSame([byte[]] $x, [byte[]] $y, [int] $from, [int] $to) {
+    $nx = Get-TimeEventNullIdNoise $x $from $to; $ny = Get-TimeEventNullIdNoise $y $from $to
+    if ($null -eq $nx -or $null -eq $ny) { return $from }
+    for ($i = $from; $i -lt $to; $i++) {
+        if ($x[$i] -ne $y[$i] -and -not ($nx.Contains($i) -and $ny.Contains($i))) { return $i }
+    }
+    return -1
+}
+
 function Compare-Output([string] $ref, [string] $cur) {
     $diffs = New-Object System.Collections.Generic.List[string]
     $refFiles = @{}; Get-ChildItem "$ref\save" -Recurse -File | ForEach-Object { $refFiles[$_.FullName.Substring($ref.Length + 6)] = $_.FullName }
@@ -89,6 +154,7 @@ function Compare-Output([string] $ref, [string] $cur) {
                 if ($sizeOnlyModules -contains $a.Name) { continue }
                 if ($a.Start -ne $b.Start) { $diffs.Add("$k/$($a.Name): moved"); continue }
                 $at = Test-SameBytes $x $y $a.Start $a.End
+                if ($at -ge 0 -and $a.Name -eq "TimeEvent") { $at = Test-TimeEventSame $x $y $a.Start $a.End }
                 if ($at -ge 0) { $diffs.Add(("{0}/{1}: bytes differ @0x{2:X}" -f $k, $a.Name, $at)) }
             }
             continue

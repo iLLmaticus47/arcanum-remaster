@@ -24,7 +24,9 @@
 #include "game/obj_id.h"
 #include "game/proto.h"
 #include "game/script.h"
+#include "game/player.h"
 #include "game/sector.h"
+#include "game/teleport.h"
 
 typedef struct VtDumpObject {
     int64_t obj;
@@ -636,4 +638,31 @@ bool remaster_vtconvert(const char* src_dir, const char* dst_dir)
         vtconvert_changes,
         ok ? "ok" : "with errors");
     return ok;
+}
+
+// -----------------------------------------------------------------------------
+// REMASTER: Developer test hook. With the environment variable
+// `ARCANUM_DEV_TELEPORT=<map>,<x>,<y>` set (map as in maplist.mes, e.g. 5081),
+// a save loaded with `-autoload:` puts the player there right away. Used to
+// test the Vormantown map and the ship captains without walking there.
+// -----------------------------------------------------------------------------
+
+void remaster_dev_after_autoload(void)
+{
+    const char* value = SDL_getenv("ARCANUM_DEV_TELEPORT");
+    int map;
+    int x;
+    int y;
+    TeleportData teleport_data;
+
+    if (value == NULL || sscanf(value, "%d,%d,%d", &map, &x, &y) != 3) {
+        return;
+    }
+
+    memset(&teleport_data, 0, sizeof(teleport_data));
+    teleport_data.flags = 0;
+    teleport_data.obj = player_get_local_pc_obj();
+    teleport_data.map = map - 4999;
+    teleport_data.loc = location_make(x, y);
+    tig_debug_printf("dev teleport: map %d at %d,%d: %s\n", map, x, y, teleport_do(&teleport_data) ? "ok" : "failed");
 }
