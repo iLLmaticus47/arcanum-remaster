@@ -827,9 +827,8 @@ void remaster_dev_after_autoload(void)
     }
 }
 
-// REMASTER: `ARCANUM_DEV_CAST` runs here, once the main menu has closed:
-// a spell cast while it is still open loses its casting animation, and with
-// it the spell.
+// REMASTER: `ARCANUM_DEV_CAST` runs here, once the main menu has closed and
+// the game has started, so the casting animation plays in the running game.
 void remaster_dev_before_main_loop(void)
 {
     const char* value;
