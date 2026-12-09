@@ -5,6 +5,7 @@
 #include "game/mes.h"
 #include "game/multiplayer.h"
 #include "game/player.h"
+#include "game/remaster_config.h" // REMASTER: HdPortraits toggle
 #include "game/stat.h"
 
 static void portrait_draw_func(int64_t obj, int num, tig_window_handle_t window_handle, int x, int y, int width, int height);
@@ -174,6 +175,50 @@ void portrait_draw_func(int64_t obj, int num, tig_window_handle_t window_handle,
     } else {
         // Build single-player portrait path.
         portrait_path(num, path, sizeof(path), width);
+    }
+
+    // REMASTER: Opt-in HD portraits (`HdPortraits = on`, loaded from local
+    // `hd\portrait\<name>.png` or `.bmp`). Falls back cleanly to original BMP.
+    if (remaster_config_get()->hd_portraits && path[0] != '\0') {
+        char hd_path[TIG_MAX_PATH];
+        char base_path[TIG_MAX_PATH];
+        char* dot;
+        SDL_Surface* hd_surf = NULL;
+
+        SDL_strlcpy(base_path, path, sizeof(base_path));
+        dot = strrchr(base_path, '.');
+        if (dot != NULL) {
+            *dot = '\0';
+        }
+
+        // Prefer the large `_b` portrait if available (even when drawn smaller,
+        // downscaling a 256x256 HD portrait produces much cleaner results).
+        if (strlen(base_path) < 2 || SDL_strcasecmp(base_path + strlen(base_path) - 2, "_b") != 0) {
+            SDL_snprintf(hd_path, sizeof(hd_path), "hd\\%s_b.png", base_path);
+            hd_surf = SDL_LoadPNG(hd_path);
+        }
+        if (hd_surf == NULL) {
+            SDL_snprintf(hd_path, sizeof(hd_path), "hd\\%s.png", base_path);
+            hd_surf = SDL_LoadPNG(hd_path);
+        }
+        if (hd_surf == NULL) {
+            SDL_snprintf(hd_path, sizeof(hd_path), "hd\\%s.bmp", base_path);
+            hd_surf = SDL_LoadBMP(hd_path);
+        }
+
+        if (hd_surf != NULL) {
+            SDL_Surface* conv = SDL_ConvertSurface(hd_surf, SDL_PIXELFORMAT_ARGB8888);
+            SDL_DestroySurface(hd_surf);
+            if (conv != NULL) {
+                dst_rect.x = x;
+                dst_rect.y = y;
+                dst_rect.width = width > 0 ? width : (conv->w / 2);
+                dst_rect.height = height > 0 ? height : (conv->h / 2);
+                tig_window_blit_hd_surface(window_handle, conv, &dst_rect);
+                SDL_DestroySurface(conv);
+                return;
+            }
+        }
     }
 
     // Load bitmap from the portrait path.

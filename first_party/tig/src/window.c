@@ -411,6 +411,50 @@ void tig_window_screen_to_world(int* x_ptr, int* y_ptr)
     }
 }
 
+// REMASTER: Blits an HD surface (e.g. 2x HD portrait) directly into a window's
+// HD buffer when UiHD is active, and scaled into the normal buffer as fallback.
+int tig_window_blit_hd_surface(tig_window_handle_t window_handle, SDL_Surface* hd_surf, const TigRect* dst_rect)
+{
+    int window_index;
+    TigWindow* win;
+    TigRect src_rect;
+    TigRect hd_dst_rect;
+    TigRect dirty_rect;
+
+    if (window_handle == TIG_WINDOW_HANDLE_INVALID || hd_surf == NULL || dst_rect == NULL) {
+        return TIG_ERR_INVALID_PARAM;
+    }
+
+    window_index = tig_window_handle_to_index(window_handle);
+    win = &(windows[window_index]);
+
+    src_rect.x = 0;
+    src_rect.y = 0;
+    src_rect.width = hd_surf->w;
+    src_rect.height = hd_surf->h;
+
+    if (win->hd_buffer != NULL && tig_window_hd_scale > 1) {
+        tig_video_buffer_blit_surface(win->video_buffer, hd_surf, &src_rect, dst_rect);
+        hd_dst_rect.x = dst_rect->x * tig_window_hd_scale;
+        hd_dst_rect.y = dst_rect->y * tig_window_hd_scale;
+        hd_dst_rect.width = dst_rect->width * tig_window_hd_scale;
+        hd_dst_rect.height = dst_rect->height * tig_window_hd_scale;
+        tig_video_buffer_blit_surface(win->hd_buffer, hd_surf, &src_rect, &hd_dst_rect);
+    } else {
+        tig_video_buffer_blit_surface(win->video_buffer, hd_surf, &src_rect, dst_rect);
+    }
+
+    if ((win->flags & TIG_WINDOW_HIDDEN) == 0) {
+        dirty_rect.x = dst_rect->x + win->frame.x;
+        dirty_rect.y = dst_rect->y + win->frame.y;
+        dirty_rect.width = dst_rect->width;
+        dirty_rect.height = dst_rect->height;
+        tig_window_invalidate_rect(&dirty_rect);
+    }
+
+    return TIG_OK;
+}
+
 // 0x51CAD0
 int tig_window_init(TigInitInfo* init_info)
 {
@@ -962,6 +1006,11 @@ int tig_window_fill(tig_window_handle_t window_handle, TigRect* rect, tig_color_
         return rc;
     }
 
+    // REMASTER: Mirror world window fills to the GPU 2x HD world renderer.
+    if (tig_window_is_world(win) && tig_video_world_hd_active()) {
+        tig_video_world_hd_fill(&clamped_normalized_rect, color);
+    }
+
     tig_window_hd_sync(win, &clamped_normalized_rect);
 
     clamped_normalized_rect.x += win->frame.x;
@@ -1141,6 +1190,15 @@ int tig_window_blit(TigWindowBlitInfo* win_blit_info)
             && (win_blit_info->type == TIG_WINDOW_BLIT_WINDOW_TO_WINDOW
                 || win_blit_info->type == TIG_WINDOW_BLIT_VIDEO_BUFFER_TO_WINDOW)) {
             dst_window_index = tig_window_handle_to_index(win_blit_info->dst_window_handle);
+            // REMASTER: Mirror world window video-buffer blits (floating combat text, etc.).
+            if (win_blit_info->type == TIG_WINDOW_BLIT_VIDEO_BUFFER_TO_WINDOW
+                && tig_window_is_world(&(windows[dst_window_index]))
+                && tig_video_world_hd_active()) {
+                uint8_t alpha = (vb_blit_info.flags & TIG_VIDEO_BUFFER_BLIT_BLEND_ALPHA_CONST) != 0
+                    ? vb_blit_info.alpha[0]
+                    : 255;
+                tig_video_world_hd_vbuf_blit(vb_blit_info.src_video_buffer, vb_blit_info.src_rect, vb_blit_info.dst_rect, alpha);
+            }
             tig_window_hd_sync(&(windows[dst_window_index]), win_blit_info->dst_rect);
         }
 
@@ -1241,6 +1299,11 @@ int tig_window_scroll(tig_window_handle_t window_handle, int dx, int dy)
         return rc;
     }
 
+    // REMASTER: Mirror world window scroll into the GPU 2x HD world renderer.
+    if (tig_window_is_world(window) && tig_video_world_hd_active()) {
+        tig_video_world_hd_scroll(dx, dy);
+    }
+
     tig_window_hd_sync(window, NULL);
 
     if ((window->flags & TIG_WINDOW_HIDDEN) == 0) {
@@ -1339,6 +1402,11 @@ int tig_window_copy(tig_window_handle_t dst_window_handle, TigRect* dst_rect, ti
         return rc;
     }
 
+    // REMASTER: Mirror speech bubble / text blits to the GPU 2x HD world renderer.
+    if (tig_window_is_world(&(windows[dst_window_index])) && tig_video_world_hd_active()) {
+        tig_video_world_hd_vbuf_blit(vb_blit_info.src_video_buffer, src_rect, dst_rect, 255);
+    }
+
     tig_window_hd_sync(&(windows[dst_window_index]), dst_rect);
 
     if ((windows[dst_window_index].flags & TIG_WINDOW_HIDDEN) == 0) {
@@ -1376,6 +1444,11 @@ int tig_window_copy_from_vbuffer(tig_window_handle_t dst_window_handle, TigRect*
     rc = tig_video_buffer_blit(&vb_blit_info);
     if (rc != TIG_OK) {
         return rc;
+    }
+
+    // REMASTER: Mirror speech bubble / text blits to the GPU 2x HD world renderer.
+    if (tig_window_is_world(&(windows[dst_window_index])) && tig_video_world_hd_active()) {
+        tig_video_world_hd_vbuf_blit(vb_blit_info.src_video_buffer, src_rect, dst_rect, 255);
     }
 
     tig_window_hd_sync(&(windows[dst_window_index]), dst_rect);

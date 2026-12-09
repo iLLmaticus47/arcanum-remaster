@@ -29,6 +29,12 @@ void remaster_config_load(void)
     remaster_config.atmosphere = 0.65f;
     remaster_config.vignette = 0.35f;
     remaster_config.relief = 0.75f;
+    remaster_config.world_hd = true;
+    remaster_config.hd_tiles = true;
+    remaster_config.hd_walls = true;
+    remaster_config.hd_scenery = true;
+    remaster_config.hd_critters = true;
+    remaster_config.hd_portraits = true;
 
     stream = fopen(REMASTER_CONFIG_PATH, "rt");
     if (stream == NULL) {
@@ -148,6 +154,60 @@ void remaster_config_parse_line(char* line)
         return;
     }
 
+    if (SDL_strcasecmp(key, "WorldHD") == 0) {
+        if (SDL_strcasecmp(value, "on") == 0 || SDL_strcmp(value, "1") == 0) {
+            remaster_config.world_hd = true;
+        } else if (SDL_strcasecmp(value, "off") == 0 || SDL_strcmp(value, "0") == 0) {
+            remaster_config.world_hd = false;
+        }
+        return;
+    }
+
+    if (SDL_strcasecmp(key, "HdTiles") == 0) {
+        if (SDL_strcasecmp(value, "on") == 0 || SDL_strcmp(value, "1") == 0) {
+            remaster_config.hd_tiles = true;
+        } else if (SDL_strcasecmp(value, "off") == 0 || SDL_strcmp(value, "0") == 0) {
+            remaster_config.hd_tiles = false;
+        }
+        return;
+    }
+
+    if (SDL_strcasecmp(key, "HdWalls") == 0) {
+        if (SDL_strcasecmp(value, "on") == 0 || SDL_strcmp(value, "1") == 0) {
+            remaster_config.hd_walls = true;
+        } else if (SDL_strcasecmp(value, "off") == 0 || SDL_strcmp(value, "0") == 0) {
+            remaster_config.hd_walls = false;
+        }
+        return;
+    }
+
+    if (SDL_strcasecmp(key, "HdScenery") == 0) {
+        if (SDL_strcasecmp(value, "on") == 0 || SDL_strcmp(value, "1") == 0) {
+            remaster_config.hd_scenery = true;
+        } else if (SDL_strcasecmp(value, "off") == 0 || SDL_strcmp(value, "0") == 0) {
+            remaster_config.hd_scenery = false;
+        }
+        return;
+    }
+
+    if (SDL_strcasecmp(key, "HdCritters") == 0) {
+        if (SDL_strcasecmp(value, "on") == 0 || SDL_strcmp(value, "1") == 0) {
+            remaster_config.hd_critters = true;
+        } else if (SDL_strcasecmp(value, "off") == 0 || SDL_strcmp(value, "0") == 0) {
+            remaster_config.hd_critters = false;
+        }
+        return;
+    }
+
+    if (SDL_strcasecmp(key, "HdPortraits") == 0) {
+        if (SDL_strcasecmp(value, "on") == 0 || SDL_strcmp(value, "1") == 0) {
+            remaster_config.hd_portraits = true;
+        } else if (SDL_strcasecmp(value, "off") == 0 || SDL_strcmp(value, "0") == 0) {
+            remaster_config.hd_portraits = false;
+        }
+        return;
+    }
+
     if (SDL_strcasecmp(key, "Filter") == 0) {
         if (SDL_strcasecmp(value, "smooth") == 0) {
             remaster_config.filter = 1;
@@ -230,6 +290,17 @@ void remaster_config_write_default(void)
           "; Relief: real-time 2.5D normal-map lighting, micro-AO cavity depth and\n"
           "; specular glints from lights (smooth filter only). 0 = off .. 1; 0.75 default.\n"
           "Relief = 0.75\n"
+          "\n"
+          "; WorldHD: GPU 2x HD world rendering (uses locally built textures from hd\\,\n"
+          "; smooth filter only). Set to off to use the original 1x world.\n"
+          "WorldHD = on\n"
+          "\n"
+          "; Per-category HD texture toggles (mix and match; off keeps original art):\n"
+          "HdTiles = on\n"
+          "HdWalls = on\n"
+          "HdScenery = on\n"
+          "HdCritters = on\n"
+          "HdPortraits = on\n"
           "\n"
           "; UiHD: draw the interface at twice its size internally (sharp text, and\n"
           "; HD interface art if you built it). on / off\n"

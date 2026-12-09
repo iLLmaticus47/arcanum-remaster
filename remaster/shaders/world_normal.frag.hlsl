@@ -60,11 +60,11 @@ PSOutput main(PSInput input)
     float l_b  = sample_luma(p + int2( 0,  1), size);
     float l_br = sample_luma(p + int2( 1,  1), size);
 
-    // Guard against pitch-black fog-of-war / unexplored void boundaries so we
-    // never synthesize glowing rim bevels along the fog cutout edges.
+    // Guard against truly pitch-black fog-of-war / unexplored void boundaries
+    // (rgb == 0) while preserving 2.5D relief on dark dungeon stone & wood.
     float min_luma = min(min(min(l_tl, l_t), min(l_tr, l_l)),
                      min(min(l_c,  l_r), min(min(l_bl, l_b), l_br)));
-    float fog_guard = smoothstep(0.006, 0.032, min_luma);
+    float fog_guard = smoothstep(0.001, 0.008, min_luma);
 
     // Fine height field (1 px).
     float h_tl = to_height(l_tl);

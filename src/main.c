@@ -349,6 +349,36 @@ int main(int argc, char** argv)
             }
         }
 
+        // REMASTER: GPU 2x HD world rendering & per-category HD art toggles.
+        init_info.world_hd = remaster_config->world_hd;
+        if (strstr(lpCmdLine, "-worldhd:on") != NULL) {
+            init_info.world_hd = true;
+        } else if (strstr(lpCmdLine, "-worldhd:off") != NULL) {
+            init_info.world_hd = false;
+        }
+        {
+            unsigned int mask = 0;
+            bool tiles = remaster_config->hd_tiles;
+            bool walls = remaster_config->hd_walls;
+            bool scenery = remaster_config->hd_scenery;
+            bool critters = remaster_config->hd_critters;
+
+            if (strstr(lpCmdLine, "-hdtiles:on") != NULL) tiles = true;
+            else if (strstr(lpCmdLine, "-hdtiles:off") != NULL) tiles = false;
+            if (strstr(lpCmdLine, "-hdwalls:on") != NULL) walls = true;
+            else if (strstr(lpCmdLine, "-hdwalls:off") != NULL) walls = false;
+            if (strstr(lpCmdLine, "-hdscenery:on") != NULL) scenery = true;
+            else if (strstr(lpCmdLine, "-hdscenery:off") != NULL) scenery = false;
+            if (strstr(lpCmdLine, "-hdcritters:on") != NULL) critters = true;
+            else if (strstr(lpCmdLine, "-hdcritters:off") != NULL) critters = false;
+
+            if (tiles) mask |= TIG_WORLD_HD_TILES;
+            if (walls) mask |= TIG_WORLD_HD_WALLS;
+            if (scenery) mask |= TIG_WORLD_HD_SCENERY;
+            if (critters) mask |= TIG_WORLD_HD_CRITTERS;
+            init_info.world_hd_mask = mask;
+        }
+
         // REMASTER: HD interface buffers (remaster.ini `UiHD`, `-uihd:on|off`).
         init_info.ui_hd = remaster_config->ui_hd;
         if (strstr(lpCmdLine, "-uihd:on") != NULL) {

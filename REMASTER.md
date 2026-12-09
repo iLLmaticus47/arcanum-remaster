@@ -93,6 +93,29 @@ source (32-bit).
   local, never publish it. Interface text is drawn sharply at the HD size from the game's
   own bitmap fonts (each glyph enlarged with Catmull-Rom and re-sharpened), so letters keep
   their shape without enlarged pixels.
+- GPU 2x HD world renderer & HD portraits (`WorldHD`, `HdTiles`, `HdWalls`, `HdScenery`,
+  `HdCritters`, `HdPortraits` in `remaster.ini`, all `on` by default and individually
+  toggleable via `-worldhd:`, `-hdtiles:`, `-hdwalls:`, `-hdscenery:`, `-hdcritters:`,
+  `-hdportraits:`):
+  - Mirrors isometric world draws (`tig_art_blit`, `tig_window_fill`, `tig_window_scroll`,
+    `tig_window_copy`, `tig_window_blit`) onto a 2x GPU render target (`2560x1440` at 720p
+    world) in VRAM (`video.c`), feeding directly into `world_post.frag.hlsl` with automatic
+    4-tap Rotated-Grid Supersampling (RGSS) when downsampling to the output resolution.
+  - Loads optional 2x RGBA PNGs from `hd\<art path>_f<frame>.png` (or `_r<rot>_f<frame>.png`)
+    into an 8192-slot VRAM texture cache (512 MB VRAM budget, 0 CPU RAM) using SDL3's built-in
+    `SDL_LoadPNG`, falling back seamlessly to decoded 1x `.ART` frames whenever an HD texture
+    is absent or its category toggle is off.
+  - Preserves exact per-corner Gouraud lighting (`COLOR_LERP`), horizontal color arrays
+    (`COLOR_ARRAY`), ambient indoor/outdoor tinting, additive/multiplicative blending,
+    hardware subtractive shadows (`TIG_ART_BLT_BLEND_SUB` via `REV_SUBTRACT`), source-red
+    alpha masks (`TIG_ART_BLT_BLEND_ALPHA_SRC` for cobwebs/decals), and replaces the 2001
+    50% checkerboard wall cutaway dither (`ALPHA_STIPPLE_S|D`) with smooth 45% alpha.
+  - `HdPortraits` loads optional 2x portraits from `hd\portrait\<name>.png` (`portrait.c`).
+  - `remaster/tools/Build-HdWorld.ps1` builds local 2x HD packs from your own `.dat` archives
+    on the GPU with `realesrgan-ncnn-vulkan` (supporting `ultrasharp-4x`, `high-fidelity-4x`,
+    `remacri-4x`, etc.), 4-pass RGB border dilation, 32px-aligned padding for zero-error
+    tiled Vulkan inference, and anti-aliased alpha mask restoration. Keep generated `hd\`
+    files local only — never commit or distribute game artwork.
 - Larger dialogue text: the dialogue options and the speech above characters are drawn
   `TextScale` times larger (`remaster.ini`, default 1.5, 1 = original), sharply from the
   game's own fonts. Clicking and highlighting the options follow the larger box.

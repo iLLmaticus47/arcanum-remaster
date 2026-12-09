@@ -131,11 +131,19 @@ typedef struct TigVideoWorldLight {
 bool tig_video_is_layered(void);
 void tig_video_world_size(int* width_ptr, int* height_ptr);
 void tig_video_world_buffer_set(TigVideoBuffer* video_buffer);
+TigVideoBuffer* tig_video_world_buffer_get(void);
 void tig_video_world_visible_set(bool visible);
 void tig_video_world_suppress(bool suppress);
 void tig_video_world_invalidate(const TigRect* rect); // REMASTER: changed part of the world buffer
 void tig_video_world_lights_set(const TigVideoWorldLight* lights, int count, float outdoor_r, float outdoor_g, float outdoor_b);
 void tig_video_capture_request(const char* path);
+
+// REMASTER: GPU 2x HD world rendering (WorldHD).
+bool tig_video_world_hd_active(void);
+void tig_video_world_hd_fill(const TigRect* rect, tig_color_t color);
+void tig_video_world_hd_scroll(int dx, int dy);
+void tig_video_world_hd_art_blit(const TigArtBlitInfo* blit_info);
+void tig_video_world_hd_vbuf_blit(TigVideoBuffer* src_vbuf, const TigRect* src_rect, const TigRect* dst_rect, uint8_t alpha);
 
 // REMASTER: HD interface layer.
 int tig_video_ui_hd_scale_get(void);

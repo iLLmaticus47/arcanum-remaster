@@ -12,6 +12,7 @@
 #include "tig/memory.h"
 #include "tig/message.h"
 #include "tig/mouse.h"
+#include "tig/palette.h" // REMASTER: TigPalette for WorldHD override palette hashing
 #include "tig/timer.h"
 #include "tig/window.h"
 
@@ -94,6 +95,15 @@ typedef struct TigVideoState {
     TigVideoWorldLight world_lights[TIG_VIDEO_MAX_WORLD_LIGHTS];
     int world_light_count;
     float outdoor_color[3];
+
+    // REMASTER: GPU 2x HD world renderer (WorldHD).
+    bool world_hd;
+    unsigned int world_hd_mask;
+    SDL_Texture* world_hd_tex;
+    SDL_Texture* world_hd_scratch;
+    int world_hd_w;
+    int world_hd_h;
+    bool world_hd_has_drawn;
 } TigVideoState;
 
 typedef struct TigFadeState {
@@ -108,6 +118,9 @@ static void tig_video_upscale_exit(void);
 static void tig_video_world_bloom_render(float time_sec);
 static void tig_video_world_normal_render(void);
 static void tig_video_world_post_update_uniforms(float time_sec);
+static void tig_video_world_hd_init(SDL_Renderer* renderer, TigInitInfo* init_info);
+static void tig_video_world_hd_exit(void);
+static void tig_video_world_hd_flush(void);
 static bool sub_524830(void);
 static int tig_video_screenshot_make_internal(int key);
 static int tig_video_buffer_data_to_bmp(SDL_Surface* surface, TigRect* rect, const char* file_name);
@@ -433,21 +446,31 @@ int tig_video_flip(void)
     // REMASTER: Upload only what changed since the last flip.
     tig_video_dirty_upload(&tig_video_ui_dirty, tig_video_state.texture, tig_video_state.surface);
 
-    // REMASTER: Upload the world buffer and run the offscreen bloom passes
-    // before opening the main backbuffer pass.
+    // REMASTER: Upload the world buffer (or flush the GPU 2x HD world queue)
+    // and run offscreen normal/bloom passes before opening the backbuffer pass.
     if (draw_world) {
         static int frames_since_full;
+        SDL_Texture* active_world_tex = tig_video_state.world_texture;
 
-        // REMASTER: Upload only what changed, and all of it now and then.
-        if (++frames_since_full >= TIG_VIDEO_WORLD_FULL_INTERVAL) {
-            tig_video_world_dirty.full = true;
+        if (tig_video_state.world_hd && tig_video_state.world_hd_tex != NULL) {
+            tig_video_world_hd_flush();
+            if (tig_video_state.world_hd_has_drawn) {
+                active_world_tex = tig_video_state.world_hd_tex;
+            }
         }
-        if (tig_video_world_dirty.full) {
-            frames_since_full = 0;
+
+        if (active_world_tex == tig_video_state.world_texture) {
+            // REMASTER: Upload only what changed, and all of it now and then.
+            if (++frames_since_full >= TIG_VIDEO_WORLD_FULL_INTERVAL) {
+                tig_video_world_dirty.full = true;
+            }
+            if (tig_video_world_dirty.full) {
+                frames_since_full = 0;
+            }
+            tig_video_dirty_upload(&tig_video_world_dirty,
+                tig_video_state.world_texture,
+                tig_video_state.world_buffer->surface);
         }
-        tig_video_dirty_upload(&tig_video_world_dirty,
-            tig_video_state.world_texture,
-            tig_video_state.world_buffer->surface);
 
         if (tig_video_state.world_post_state != NULL) {
             if (tig_video_state.relief > 0.0f) {
@@ -465,18 +488,29 @@ int tig_video_flip(void)
     // from its own resolution, then the interface layer on top of it.
     if (draw_world) {
         SDL_FRect dst;
+        SDL_Texture* active_world_tex = (tig_video_state.world_hd
+            && tig_video_state.world_hd_tex != NULL
+            && tig_video_state.world_hd_has_drawn)
+            ? tig_video_state.world_hd_tex
+            : tig_video_state.world_texture;
 
         dst.x = 0.0f;
         dst.y = 0.0f;
         dst.w = (float)tig_video_state.ui_width;
         dst.h = (float)tig_video_state.ui_height;
         if (tig_video_state.world_post_state != NULL) {
+            if (active_world_tex == tig_video_state.world_hd_tex) {
+                SDL_SetTextureScaleMode(active_world_tex, SDL_SCALEMODE_LINEAR);
+            }
             tig_video_world_post_update_uniforms(time_sec);
             SDL_SetGPURenderState(tig_video_state.renderer, tig_video_state.world_post_state);
+        } else if (active_world_tex == tig_video_state.world_hd_tex) {
+            SDL_SetTextureScaleMode(active_world_tex, SDL_SCALEMODE_LINEAR);
+            SDL_SetGPURenderState(tig_video_state.renderer, NULL);
         } else if (tig_video_state.upscale_world_state != NULL) {
             SDL_SetGPURenderState(tig_video_state.renderer, tig_video_state.upscale_world_state);
         }
-        SDL_RenderTexture(tig_video_state.renderer, tig_video_state.world_texture, NULL, &dst);
+        SDL_RenderTexture(tig_video_state.renderer, active_world_tex, NULL, &dst);
     }
 
     // REMASTER: Each layer is stretched with its own "smooth" shader state.
@@ -1883,11 +1917,18 @@ static void tig_video_world_post_init(SDL_Renderer* renderer, SDL_GPUDevice* dev
     tig_video_state.bloom_q2 = tig_video_bloom_target_create(renderer, tig_video_state.bloom_qw, tig_video_state.bloom_qh);
     tig_video_state.bloom_e1 = tig_video_bloom_target_create(renderer, tig_video_state.bloom_ew, tig_video_state.bloom_eh);
     tig_video_state.bloom_e2 = tig_video_bloom_target_create(renderer, tig_video_state.bloom_ew, tig_video_state.bloom_eh);
+    // REMASTER: Normal target matches world source size (2x when WorldHD is active).
+    int norm_w = (tig_video_state.world_hd && tig_video_state.world_hd_tex != NULL)
+        ? tig_video_state.world_hd_w
+        : init_info->world_width;
+    int norm_h = (tig_video_state.world_hd && tig_video_state.world_hd_tex != NULL)
+        ? tig_video_state.world_hd_h
+        : init_info->world_height;
     tig_video_state.world_normal_tex = SDL_CreateTexture(renderer,
         SDL_PIXELFORMAT_RGBA32,
         SDL_TEXTUREACCESS_TARGET,
-        init_info->world_width,
-        init_info->world_height);
+        norm_w,
+        norm_h);
     if (tig_video_state.world_normal_tex != NULL) {
         SDL_SetTextureScaleMode(tig_video_state.world_normal_tex, SDL_SCALEMODE_LINEAR);
         SDL_SetTextureBlendMode(tig_video_state.world_normal_tex, SDL_BLENDMODE_NONE);
@@ -2033,14 +2074,21 @@ static void tig_video_world_post_init(SDL_Renderer* renderer, SDL_GPUDevice* dev
 static void tig_video_world_bloom_render(float time_sec)
 {
     SDL_Renderer* renderer = tig_video_state.renderer;
+    SDL_Texture* src_tex = (tig_video_state.world_hd
+        && tig_video_state.world_hd_tex != NULL
+        && tig_video_state.world_hd_has_drawn)
+        ? tig_video_state.world_hd_tex
+        : tig_video_state.world_texture;
+    int src_w = (src_tex == tig_video_state.world_hd_tex) ? tig_video_state.world_hd_w : tig_video_state.world_width;
+    int src_h = (src_tex == tig_video_state.world_hd_tex) ? tig_video_state.world_hd_h : tig_video_state.world_height;
     TigVideoBloomExtractUniforms ext;
     TigVideoBloomBlurUniforms blur;
     int i;
     int count = SDL_min(tig_video_state.world_light_count, TIG_VIDEO_MAX_WORLD_LIGHTS);
 
     SDL_zero(ext);
-    ext.texel_size[0] = 1.0f / (float)tig_video_state.world_width;
-    ext.texel_size[1] = 1.0f / (float)tig_video_state.world_height;
+    ext.texel_size[0] = 1.0f / (float)src_w;
+    ext.texel_size[1] = 1.0f / (float)src_h;
     ext.texel_size[2] = (float)count;
     ext.texel_size[3] = time_sec;
     ext.ambient[0] = tig_video_state.outdoor_color[0];
@@ -2060,12 +2108,14 @@ static void tig_video_world_bloom_render(float time_sec)
     }
 
     // Pass 1: Extract bright/emissive regions + light-aware glow to half-res target.
-    SDL_SetTextureScaleMode(tig_video_state.world_texture, SDL_SCALEMODE_LINEAR);
+    SDL_SetTextureScaleMode(src_tex, SDL_SCALEMODE_LINEAR);
     SDL_SetGPURenderStateFragmentUniforms(tig_video_state.bloom_extract_state, 0, &ext, sizeof(ext));
     SDL_SetRenderTarget(renderer, tig_video_state.bloom_half);
     SDL_SetGPURenderState(renderer, tig_video_state.bloom_extract_state);
-    SDL_RenderTexture(renderer, tig_video_state.world_texture, NULL, NULL);
-    SDL_SetTextureScaleMode(tig_video_state.world_texture, SDL_SCALEMODE_NEAREST);
+    SDL_RenderTexture(renderer, src_tex, NULL, NULL);
+    if (src_tex == tig_video_state.world_texture) {
+        SDL_SetTextureScaleMode(src_tex, SDL_SCALEMODE_NEAREST);
+    }
 
     // Pass 2 & 3: Tight quarter-res separable Gaussian blur (bloom_half -> q1 -> q2).
     SDL_SetGPURenderState(renderer, tig_video_state.bloom_blur_state);
@@ -2116,19 +2166,26 @@ static void tig_video_world_bloom_render(float time_sec)
 static void tig_video_world_normal_render(void)
 {
     SDL_Renderer* renderer = tig_video_state.renderer;
+    SDL_Texture* src_tex = (tig_video_state.world_hd
+        && tig_video_state.world_hd_tex != NULL
+        && tig_video_state.world_hd_has_drawn)
+        ? tig_video_state.world_hd_tex
+        : tig_video_state.world_texture;
+    int src_w = (src_tex == tig_video_state.world_hd_tex) ? tig_video_state.world_hd_w : tig_video_state.world_width;
+    int src_h = (src_tex == tig_video_state.world_hd_tex) ? tig_video_state.world_hd_h : tig_video_state.world_height;
     TigVideoWorldNormalUniforms u;
 
     SDL_zero(u);
-    u.source_size[0] = (float)tig_video_state.world_width;
-    u.source_size[1] = (float)tig_video_state.world_height;
-    u.source_size[2] = 1.0f / (float)tig_video_state.world_width;
-    u.source_size[3] = 1.0f / (float)tig_video_state.world_height;
+    u.source_size[0] = (float)src_w;
+    u.source_size[1] = (float)src_h;
+    u.source_size[2] = 1.0f / (float)src_w;
+    u.source_size[3] = 1.0f / (float)src_h;
 
-    SDL_SetTextureScaleMode(tig_video_state.world_texture, SDL_SCALEMODE_NEAREST);
+    SDL_SetTextureScaleMode(src_tex, SDL_SCALEMODE_NEAREST);
     SDL_SetGPURenderStateFragmentUniforms(tig_video_state.world_normal_state, 0, &u, sizeof(u));
     SDL_SetRenderTarget(renderer, tig_video_state.world_normal_tex);
     SDL_SetGPURenderState(renderer, tig_video_state.world_normal_state);
-    SDL_RenderTexture(renderer, tig_video_state.world_texture, NULL, NULL);
+    SDL_RenderTexture(renderer, src_tex, NULL, NULL);
     SDL_SetGPURenderState(renderer, NULL);
     SDL_SetRenderTarget(renderer, NULL);
 }
@@ -2138,12 +2195,17 @@ static void tig_video_world_post_update_uniforms(float time_sec)
     TigVideoWorldPostUniforms u;
     int i;
     int count = SDL_min(tig_video_state.world_light_count, TIG_VIDEO_MAX_WORLD_LIGHTS);
+    bool use_hd = tig_video_state.world_hd
+        && tig_video_state.world_hd_tex != NULL
+        && tig_video_state.world_hd_has_drawn;
+    int src_w = use_hd ? tig_video_state.world_hd_w : tig_video_state.world_width;
+    int src_h = use_hd ? tig_video_state.world_hd_h : tig_video_state.world_height;
 
     SDL_zero(u);
-    u.source_size[0] = (float)tig_video_state.world_width;
-    u.source_size[1] = (float)tig_video_state.world_height;
-    u.source_size[2] = 1.0f / (float)tig_video_state.world_width;
-    u.source_size[3] = 1.0f / (float)tig_video_state.world_height;
+    u.source_size[0] = (float)src_w;
+    u.source_size[1] = (float)src_h;
+    u.source_size[2] = 1.0f / (float)src_w;
+    u.source_size[3] = 1.0f / (float)src_h;
     u.params[0] = tig_video_state.sharpen;
     u.params[1] = tig_video_state.bloom;
     u.params[2] = tig_video_state.atmosphere;
@@ -2222,6 +2284,10 @@ bool tig_video_upscale_init(SDL_Renderer* renderer, SDL_Texture* ui_texture, SDL
     SDL_SetTextureScaleMode(ui_texture, SDL_SCALEMODE_NEAREST);
     SDL_SetTextureBlendMode(ui_texture, SDL_BLENDMODE_BLEND_PREMULTIPLIED);
 
+    // REMASTER: Optional GPU 2x HD world renderer (must init before world_post
+    // so world_normal_tex can size itself to 2x world resolution).
+    tig_video_world_hd_init(renderer, init_info);
+
     // REMASTER: Optional multi-pass world bloom + steampunk post-processing.
     tig_video_world_post_init(renderer, device, init_info);
 
@@ -2241,6 +2307,8 @@ void tig_video_upscale_exit(void)
     SDL_GPUDevice* device = tig_video_state.renderer != NULL
         ? SDL_GetGPURendererDevice(tig_video_state.renderer)
         : NULL;
+
+    tig_video_world_hd_exit();
 
     if (tig_video_state.world_post_state != NULL) {
         SDL_DestroyGPURenderState(tig_video_state.world_post_state);
@@ -2389,7 +2457,10 @@ int tig_video_buffer_blit_surface(TigVideoBuffer* dst, SDL_Surface* src, const T
     native_dst_rect.w = dst_rect->width;
     native_dst_rect.h = dst_rect->height;
 
-    return SDL_BlitSurface(src, &native_src_rect, dst->surface, &native_dst_rect) ? TIG_OK : TIG_ERR_GENERIC;
+    if (native_src_rect.w == native_dst_rect.w && native_src_rect.h == native_dst_rect.h) {
+        return SDL_BlitSurface(src, &native_src_rect, dst->surface, &native_dst_rect) ? TIG_OK : TIG_ERR_GENERIC;
+    }
+    return SDL_BlitSurfaceScaled(src, &native_src_rect, dst->surface, &native_dst_rect, SDL_SCALEMODE_LINEAR) ? TIG_OK : TIG_ERR_GENERIC;
 }
 
 // REMASTER: Blends `color` into `dst` at (`x`, `y`) through an 8-bit coverage
@@ -2451,6 +2522,11 @@ void tig_video_world_buffer_set(TigVideoBuffer* video_buffer)
     tig_video_world_dirty.full = true; // REMASTER: new buffer, upload all of it
 }
 
+TigVideoBuffer* tig_video_world_buffer_get(void)
+{
+    return tig_video_state.world_buffer;
+}
+
 void tig_video_world_visible_set(bool visible)
 {
     tig_video_state.world_visible = visible;
@@ -2486,6 +2562,823 @@ void tig_video_world_lights_set(const TigVideoWorldLight* lights, int count, flo
     tig_video_state.outdoor_color[0] = SDL_clamp(outdoor_r, 0.0f, 1.0f);
     tig_video_state.outdoor_color[1] = SDL_clamp(outdoor_g, 0.0f, 1.0f);
     tig_video_state.outdoor_color[2] = SDL_clamp(outdoor_b, 0.0f, 1.0f);
+}
+
+// REMASTER: GPU 2x HD world renderer (WorldHD) --------------------------------
+
+#define TIG_WORLD_HD_CACHE_SLOTS 8192
+#define TIG_WORLD_HD_CACHE_MASK  (TIG_WORLD_HD_CACHE_SLOTS - 1)
+#define TIG_WORLD_HD_VRAM_BUDGET (512u * 1024u * 1024u)
+
+typedef struct TigWorldHdTexEntry {
+    bool used;
+    uint64_t key;
+    SDL_Texture* tex;
+    int orig_w;
+    int orig_h;
+    bool is_hd;
+    uint32_t last_frame;
+    size_t vram_bytes;
+} TigWorldHdTexEntry;
+
+typedef enum TigWorldHdCmdType {
+    TIG_WORLD_HD_CMD_FILL,
+    TIG_WORLD_HD_CMD_SCROLL,
+    TIG_WORLD_HD_CMD_ART,
+    TIG_WORLD_HD_CMD_VBUF,
+} TigWorldHdCmdType;
+
+typedef struct TigWorldHdCmd {
+    TigWorldHdCmdType type;
+    union {
+        struct {
+            TigRect rect;
+            uint8_t r, g, b;
+        } fill;
+        struct {
+            int dx;
+            int dy;
+        } scroll;
+        struct {
+            SDL_Texture* tex; // resolved at enqueue time (valid until next cache eviction)
+            tig_art_id_t art_id;
+            uint64_t cache_key;
+            int orig_w;
+            int orig_h;
+            TigRect src_rect;
+            TigRect dst_rect;
+            unsigned int flags;
+            SDL_FColor c[4]; // TL, TR, BR, BL
+            SDL_BlendMode blend;
+        } art;
+        struct {
+            SDL_Surface* surf; // owned ARGB8888 snapshot (freed after flush)
+            TigRect dst_rect;
+            uint8_t alpha;
+        } vbuf;
+    } u;
+} TigWorldHdCmd;
+
+static TigWorldHdTexEntry tig_world_hd_cache[TIG_WORLD_HD_CACHE_SLOTS];
+static size_t tig_world_hd_cache_vram;
+static int tig_world_hd_cache_count;
+static uint32_t tig_world_hd_frame_counter;
+static TigWorldHdCmd* tig_world_hd_cmds;
+static int tig_world_hd_cmd_count;
+static int tig_world_hd_cmd_cap;
+
+static bool tig_world_hd_category_enabled(tig_art_id_t art_id)
+{
+    unsigned int mask = tig_video_state.world_hd_mask;
+    switch (tig_art_type(art_id)) {
+    case TIG_ART_TYPE_TILE:
+        return (mask & TIG_WORLD_HD_TILES) != 0;
+    case TIG_ART_TYPE_WALL:
+    case TIG_ART_TYPE_PORTAL:
+    case TIG_ART_TYPE_FACADE:
+    case TIG_ART_TYPE_ROOF:
+        return (mask & TIG_WORLD_HD_WALLS) != 0;
+    case TIG_ART_TYPE_SCENERY:
+    case TIG_ART_TYPE_CONTAINER:
+    case TIG_ART_TYPE_ITEM:
+        return (mask & TIG_WORLD_HD_SCENERY) != 0;
+    case TIG_ART_TYPE_CRITTER:
+    case TIG_ART_TYPE_MONSTER:
+    case TIG_ART_TYPE_UNIQUE_NPC:
+        return (mask & TIG_WORLD_HD_CRITTERS) != 0;
+    default:
+        return false;
+    }
+}
+
+static uint32_t tig_world_hd_hash_palette(const TigPalette* pal)
+{
+    uint32_t h = 2166136261u;
+    int i;
+    for (i = 1; i < 256; i += 7) {
+        h ^= (uint32_t)pal->colors[i];
+        h *= 16777619u;
+    }
+    return h | 1u;
+}
+
+static void tig_world_hd_cache_clear(void)
+{
+    int i;
+    for (i = 0; i < TIG_WORLD_HD_CACHE_SLOTS; i++) {
+        if (tig_world_hd_cache[i].tex != NULL) {
+            SDL_DestroyTexture(tig_world_hd_cache[i].tex);
+        }
+        tig_world_hd_cache[i].tex = NULL;
+        tig_world_hd_cache[i].used = false;
+        tig_world_hd_cache[i].key = 0;
+        tig_world_hd_cache[i].vram_bytes = 0;
+    }
+    tig_world_hd_cache_vram = 0;
+    tig_world_hd_cache_count = 0;
+}
+
+static void tig_world_hd_cmds_clear(void)
+{
+    int i;
+    for (i = 0; i < tig_world_hd_cmd_count; i++) {
+        if (tig_world_hd_cmds[i].type == TIG_WORLD_HD_CMD_VBUF && tig_world_hd_cmds[i].u.vbuf.surf != NULL) {
+            SDL_DestroySurface(tig_world_hd_cmds[i].u.vbuf.surf);
+            tig_world_hd_cmds[i].u.vbuf.surf = NULL;
+        }
+    }
+    tig_world_hd_cmd_count = 0;
+}
+
+static TigWorldHdCmd* tig_world_hd_cmd_push(void)
+{
+    if (tig_world_hd_cmd_count >= tig_world_hd_cmd_cap) {
+        int new_cap = tig_world_hd_cmd_cap > 0 ? tig_world_hd_cmd_cap * 2 : 512;
+        TigWorldHdCmd* next = (TigWorldHdCmd*)SDL_realloc(tig_world_hd_cmds, (size_t)new_cap * sizeof(TigWorldHdCmd));
+        if (next == NULL) {
+            return NULL;
+        }
+        tig_world_hd_cmds = next;
+        tig_world_hd_cmd_cap = new_cap;
+    }
+    return &tig_world_hd_cmds[tig_world_hd_cmd_count++];
+}
+
+static SDL_Surface* tig_world_hd_try_load_file(tig_art_id_t art_id)
+{
+    char art_path[TIG_MAX_PATH];
+    char hd_path[TIG_MAX_PATH];
+    char* dot;
+    int rotation;
+    int frame;
+    int palette;
+    int type;
+    SDL_Surface* surf = NULL;
+
+    if (tig_art_path_get(art_id, art_path, sizeof(art_path)) != TIG_OK) {
+        return NULL;
+    }
+
+    dot = strrchr(art_path, '.');
+    if (dot != NULL) {
+        *dot = '\0';
+    }
+
+    type = tig_art_type(art_id);
+    rotation = tig_art_id_rotation_get(art_id);
+    if ((type == TIG_ART_TYPE_WALL || type == TIG_ART_TYPE_PORTAL) && (rotation & 1) != 0) {
+        rotation--;
+    }
+    frame = tig_art_id_frame_get(art_id);
+    palette = tig_art_id_palette_get(art_id);
+
+    // Multi-palette sprites (palette > 0) only use HD if an explicit _p<pal> file exists.
+    if (palette > 0) {
+        if (rotation > 0) {
+            SDL_snprintf(hd_path, sizeof(hd_path), "hd\\%s_p%d_r%d_f%d.png", art_path, palette, rotation, frame);
+        } else {
+            SDL_snprintf(hd_path, sizeof(hd_path), "hd\\%s_p%d_f%d.png", art_path, palette, frame);
+        }
+        return SDL_LoadPNG(hd_path);
+    }
+
+    if (rotation > 0) {
+        SDL_snprintf(hd_path, sizeof(hd_path), "hd\\%s_r%d_f%d.png", art_path, rotation, frame);
+        surf = SDL_LoadPNG(hd_path);
+        if (surf != NULL) {
+            return surf;
+        }
+    }
+
+    SDL_snprintf(hd_path, sizeof(hd_path), "hd\\%s_f%d.png", art_path, frame);
+    surf = SDL_LoadPNG(hd_path);
+    if (surf != NULL) {
+        return surf;
+    }
+
+    if (rotation > 0) {
+        SDL_snprintf(hd_path, sizeof(hd_path), "hd\\%s_r%d_f%d.bmp", art_path, rotation, frame);
+        surf = SDL_LoadBMP(hd_path);
+        if (surf != NULL) {
+            return surf;
+        }
+    }
+
+    SDL_snprintf(hd_path, sizeof(hd_path), "hd\\%s_f%d.bmp", art_path, frame);
+    return SDL_LoadBMP(hd_path);
+}
+
+static TigWorldHdTexEntry* tig_world_hd_get_tex(tig_art_id_t art_id, TigPalette* override_palette, bool alpha_src)
+{
+    uint32_t pal_hash = override_palette != NULL ? tig_world_hd_hash_palette(override_palette) : 0u;
+    uint32_t mode_bits = (pal_hash << 1) | (alpha_src ? 1u : 0u);
+    uint64_t key = ((uint64_t)art_id << 32) | (uint64_t)mode_bits;
+    uint32_t slot = (uint32_t)((key ^ (key >> 33)) * 0xFF51AFD7ED558CCDULL) & TIG_WORLD_HD_CACHE_MASK;
+    int probe;
+    TigWorldHdTexEntry* entry = NULL;
+    SDL_Surface* surf = NULL;
+    SDL_Texture* tex = NULL;
+    TigArtFrameData fdata;
+    int orig_w = 0;
+    int orig_h = 0;
+    bool is_hd = false;
+
+    for (probe = 0; probe < 32; probe++) {
+        TigWorldHdTexEntry* e = &tig_world_hd_cache[(slot + probe) & TIG_WORLD_HD_CACHE_MASK];
+        if (!e->used) {
+            entry = e;
+            break;
+        }
+        if (e->key == key) {
+            e->last_frame = tig_world_hd_frame_counter;
+            return e;
+        }
+    }
+
+    if (entry == NULL || tig_world_hd_cache_count > 6000 || tig_world_hd_cache_vram > TIG_WORLD_HD_VRAM_BUDGET) {
+        // Flush pending GPU commands first if we must clear the texture cache.
+        if (tig_world_hd_cmd_count > 0) {
+            tig_video_world_hd_flush();
+        }
+        tig_world_hd_cache_clear();
+        entry = &tig_world_hd_cache[slot];
+    }
+
+    if (tig_art_frame_data(art_id, &fdata) == TIG_OK) {
+        orig_w = fdata.width;
+        orig_h = fdata.height;
+    }
+
+    if (override_palette == NULL && tig_world_hd_category_enabled(art_id)) {
+        SDL_Surface* loaded = tig_world_hd_try_load_file(art_id);
+        if (loaded != NULL) {
+            surf = SDL_ConvertSurface(loaded, SDL_PIXELFORMAT_ARGB8888);
+            SDL_DestroySurface(loaded);
+            if (surf != NULL) {
+                is_hd = true;
+            }
+        }
+    }
+
+    if (surf == NULL) {
+        surf = tig_art_decode_rgba(art_id, override_palette, true, &orig_w, &orig_h);
+    }
+
+    if (surf == NULL || orig_w <= 0 || orig_h <= 0) {
+        if (surf != NULL) {
+            SDL_DestroySurface(surf);
+        }
+        return NULL;
+    }
+
+    // For TIG_ART_BLT_BLEND_ALPHA_SRC (cobwebs, smoke, translucent decals),
+    // the red channel of each opaque pixel is the per-pixel alpha mask and
+    // RGB comes purely from the vertex tint color (`blit_info->color`).
+    if (alpha_src && SDL_LockSurface(surf)) {
+        int y, x;
+        for (y = 0; y < surf->h; y++) {
+            uint32_t* row = (uint32_t*)((uint8_t*)surf->pixels + y * surf->pitch);
+            for (x = 0; x < surf->w; x++) {
+                uint32_t px = row[x];
+                uint32_t a = (px >> 24) & 0xFFu;
+                if (a == 0u) {
+                    row[x] = 0x00000000u;
+                } else {
+                    uint32_t r = (px >> 16) & 0xFFu;
+                    uint32_t out_a = (r * a) / 255u;
+                    row[x] = (out_a << 24) | 0x00FFFFFFu;
+                }
+            }
+        }
+        SDL_UnlockSurface(surf);
+    }
+
+    tex = SDL_CreateTextureFromSurface(tig_video_state.renderer, surf);
+    if (tex != NULL) {
+        SDL_SetTextureScaleMode(tex, is_hd ? SDL_SCALEMODE_LINEAR : SDL_SCALEMODE_NEAREST);
+        SDL_SetTextureBlendMode(tex, SDL_BLENDMODE_BLEND);
+    }
+
+    size_t vbytes = (size_t)surf->w * (size_t)surf->h * 4u;
+    SDL_DestroySurface(surf);
+
+    if (tex == NULL) {
+        return NULL;
+    }
+
+    entry->used = true;
+    entry->key = key;
+    entry->tex = tex;
+    entry->orig_w = orig_w;
+    entry->orig_h = orig_h;
+    entry->is_hd = is_hd;
+    entry->last_frame = tig_world_hd_frame_counter;
+    entry->vram_bytes = vbytes;
+    tig_world_hd_cache_vram += vbytes;
+    tig_world_hd_cache_count++;
+    return entry;
+}
+
+static void tig_video_world_hd_init(SDL_Renderer* renderer, TigInitInfo* init_info)
+{
+    tig_video_state.world_hd = false;
+    tig_video_state.world_hd_mask = init_info->world_hd_mask;
+    tig_video_state.world_hd_has_drawn = false;
+
+    if (!init_info->world_hd || init_info->world_width <= 0 || init_info->world_height <= 0) {
+        return;
+    }
+
+    int hw = init_info->world_width * 2;
+    int hh = init_info->world_height * 2;
+
+    tig_video_state.world_hd_tex = SDL_CreateTexture(renderer,
+        SDL_PIXELFORMAT_RGBA32,
+        SDL_TEXTUREACCESS_TARGET,
+        hw,
+        hh);
+    tig_video_state.world_hd_scratch = SDL_CreateTexture(renderer,
+        SDL_PIXELFORMAT_RGBA32,
+        SDL_TEXTUREACCESS_TARGET,
+        hw,
+        hh);
+
+    if (tig_video_state.world_hd_tex == NULL || tig_video_state.world_hd_scratch == NULL) {
+        tig_debug_printf("TIG Video: WorldHD targets unavailable (%s)\n", SDL_GetError());
+        tig_video_world_hd_exit();
+        return;
+    }
+
+    SDL_SetTextureScaleMode(tig_video_state.world_hd_tex, SDL_SCALEMODE_LINEAR);
+    SDL_SetTextureBlendMode(tig_video_state.world_hd_tex, SDL_BLENDMODE_NONE);
+    SDL_SetTextureScaleMode(tig_video_state.world_hd_scratch, SDL_SCALEMODE_NEAREST);
+    SDL_SetTextureBlendMode(tig_video_state.world_hd_scratch, SDL_BLENDMODE_NONE);
+
+    SDL_SetRenderDrawColor(renderer, 0, 0, 0, 255);
+    SDL_SetRenderTarget(renderer, tig_video_state.world_hd_tex);
+    SDL_RenderClear(renderer);
+    SDL_SetRenderTarget(renderer, NULL);
+
+    tig_video_state.world_hd_w = hw;
+    tig_video_state.world_hd_h = hh;
+    tig_video_state.world_hd = true;
+    tig_debug_printf("TIG Video: WorldHD enabled (%dx%d, mask=0x%X)\n", hw, hh, tig_video_state.world_hd_mask);
+}
+
+static void tig_video_world_hd_exit(void)
+{
+    tig_world_hd_cmds_clear();
+    if (tig_world_hd_cmds != NULL) {
+        SDL_free(tig_world_hd_cmds);
+        tig_world_hd_cmds = NULL;
+        tig_world_hd_cmd_cap = 0;
+    }
+    tig_world_hd_cache_clear();
+
+    if (tig_video_state.world_hd_scratch != NULL) {
+        SDL_DestroyTexture(tig_video_state.world_hd_scratch);
+        tig_video_state.world_hd_scratch = NULL;
+    }
+    if (tig_video_state.world_hd_tex != NULL) {
+        SDL_DestroyTexture(tig_video_state.world_hd_tex);
+        tig_video_state.world_hd_tex = NULL;
+    }
+    tig_video_state.world_hd = false;
+    tig_video_state.world_hd_has_drawn = false;
+}
+
+bool tig_video_world_hd_active(void)
+{
+    return tig_video_state.world_hd && tig_video_state.world_hd_tex != NULL;
+}
+
+void tig_video_world_hd_fill(const TigRect* rect, tig_color_t color)
+{
+    TigWorldHdCmd* cmd;
+    if (!tig_video_world_hd_active()) {
+        return;
+    }
+    cmd = tig_world_hd_cmd_push();
+    if (cmd == NULL) {
+        return;
+    }
+    cmd->type = TIG_WORLD_HD_CMD_FILL;
+    if (rect != NULL) {
+        cmd->u.fill.rect = *rect;
+    } else {
+        cmd->u.fill.rect.x = 0;
+        cmd->u.fill.rect.y = 0;
+        cmd->u.fill.rect.width = tig_video_state.world_width;
+        cmd->u.fill.rect.height = tig_video_state.world_height;
+    }
+    cmd->u.fill.r = (uint8_t)tig_color_get_red(color);
+    cmd->u.fill.g = (uint8_t)tig_color_get_green(color);
+    cmd->u.fill.b = (uint8_t)tig_color_get_blue(color);
+}
+
+void tig_video_world_hd_scroll(int dx, int dy)
+{
+    TigWorldHdCmd* cmd;
+    if (!tig_video_world_hd_active() || (dx == 0 && dy == 0)) {
+        return;
+    }
+    cmd = tig_world_hd_cmd_push();
+    if (cmd == NULL) {
+        return;
+    }
+    cmd->type = TIG_WORLD_HD_CMD_SCROLL;
+    cmd->u.scroll.dx = dx;
+    cmd->u.scroll.dy = dy;
+}
+
+static SDL_FColor tig_color_to_fcolor(tig_color_t c, float a)
+{
+    SDL_FColor fc;
+    fc.r = (float)tig_color_get_red(c) / 255.0f;
+    fc.g = (float)tig_color_get_green(c) / 255.0f;
+    fc.b = (float)tig_color_get_blue(c) / 255.0f;
+    fc.a = a;
+    return fc;
+}
+
+static SDL_FColor tig_fcolor_bilerp(SDL_FColor c00, SDL_FColor c10, SDL_FColor c11, SDL_FColor c01, float tx, float ty)
+{
+    SDL_FColor top;
+    SDL_FColor bot;
+    SDL_FColor out;
+    top.r = c00.r + (c10.r - c00.r) * tx;
+    top.g = c00.g + (c10.g - c00.g) * tx;
+    top.b = c00.b + (c10.b - c00.b) * tx;
+    bot.r = c01.r + (c11.r - c01.r) * tx;
+    bot.g = c01.g + (c11.g - c01.g) * tx;
+    bot.b = c01.b + (c11.b - c01.b) * tx;
+    out.r = top.r + (bot.r - top.r) * ty;
+    out.g = top.g + (bot.g - top.g) * ty;
+    out.b = top.b + (bot.b - top.b) * ty;
+    out.a = 1.0f;
+    return out;
+}
+
+void tig_video_world_hd_art_blit(const TigArtBlitInfo* blit_info)
+{
+    TigWorldHdTexEntry* entry;
+    TigWorldHdCmd* cmd;
+    TigPalette* override_pal;
+    TigRect src;
+    TigRect dst;
+    unsigned int flags;
+    float a[4] = { 1.0f, 1.0f, 1.0f, 1.0f };
+    SDL_FColor c[4];
+    SDL_BlendMode blend = SDL_BLENDMODE_BLEND;
+    int i;
+
+    if (!tig_video_world_hd_active() || blit_info == NULL || blit_info->src_rect == NULL || blit_info->dst_rect == NULL) {
+        return;
+    }
+
+    if (blit_info->src_rect->width <= 0 || blit_info->src_rect->height <= 0
+        || blit_info->dst_rect->width <= 0 || blit_info->dst_rect->height <= 0) {
+        return;
+    }
+
+    flags = blit_info->flags;
+    override_pal = (flags & TIG_ART_BLT_PALETTE_OVERRIDE) != 0 ? blit_info->palette : NULL;
+
+    entry = tig_world_hd_get_tex(blit_info->art_id, override_pal, (flags & TIG_ART_BLT_BLEND_ALPHA_SRC) != 0);
+    if (entry == NULL || entry->tex == NULL) {
+        return;
+    }
+
+    src = *blit_info->src_rect;
+    dst = *blit_info->dst_rect;
+
+    // Clip src_rect to [0, 0, orig_w, orig_h] and adjust dst_rect proportionally
+    // so GPU UVs never sample outside the sprite bounds.
+    if (src.x < 0 || src.y < 0 || src.x + src.width > entry->orig_w || src.y + src.height > entry->orig_h) {
+        int sx0 = SDL_max(src.x, 0);
+        int sy0 = SDL_max(src.y, 0);
+        int sx1 = SDL_min(src.x + src.width, entry->orig_w);
+        int sy1 = SDL_min(src.y + src.height, entry->orig_h);
+        if (sx1 <= sx0 || sy1 <= sy0) {
+            return;
+        }
+        float rx = (float)dst.width / (float)src.width;
+        float ry = (float)dst.height / (float)src.height;
+        dst.x += (int)((float)(sx0 - src.x) * rx);
+        dst.y += (int)((float)(sy0 - src.y) * ry);
+        dst.width = (int)((float)(sx1 - sx0) * rx + 0.5f);
+        dst.height = (int)((float)(sy1 - sy0) * ry + 0.5f);
+        src.x = sx0;
+        src.y = sy0;
+        src.width = sx1 - sx0;
+        src.height = sy1 - sy0;
+        if (dst.width <= 0 || dst.height <= 0) {
+            return;
+        }
+    }
+
+    // Resolve blend mode and per-corner alpha.
+    if ((flags & TIG_ART_BLT_BLEND_ADD) != 0) {
+        blend = SDL_BLENDMODE_ADD;
+    } else if ((flags & TIG_ART_BLT_BLEND_SUB) != 0) {
+        static SDL_BlendMode sub_blend = SDL_BLENDMODE_INVALID;
+        if (sub_blend == SDL_BLENDMODE_INVALID) {
+            sub_blend = SDL_ComposeCustomBlendMode(
+                SDL_BLENDFACTOR_SRC_ALPHA, SDL_BLENDFACTOR_ONE, SDL_BLENDOPERATION_REV_SUBTRACT,
+                SDL_BLENDFACTOR_ZERO, SDL_BLENDFACTOR_ONE, SDL_BLENDOPERATION_ADD);
+        }
+        blend = (sub_blend != SDL_BLENDMODE_INVALID) ? sub_blend : SDL_BLENDMODE_BLEND;
+    } else if ((flags & TIG_ART_BLT_BLEND_MUL) != 0) {
+        blend = SDL_BLENDMODE_MUL;
+    }
+
+    if ((flags & (TIG_ART_BLT_BLEND_ALPHA_STIPPLE_S | TIG_ART_BLT_BLEND_ALPHA_STIPPLE_D)) != 0) {
+        // Replace 2001 50% checkerboard cutaway dither with clean smooth alpha.
+        a[0] = a[1] = a[2] = a[3] = 0.45f;
+    } else if ((flags & TIG_ART_BLT_BLEND_ALPHA_AVG) != 0) {
+        a[0] = a[1] = a[2] = a[3] = 0.50f;
+    } else if ((flags & TIG_ART_BLT_BLEND_ALPHA_CONST) != 0) {
+        float av = (float)blit_info->alpha[0] / 255.0f;
+        a[0] = a[1] = a[2] = a[3] = av;
+    } else if ((flags & TIG_ART_BLT_BLEND_ALPHA_LERP_X) != 0) {
+        float al = (float)blit_info->alpha[0] / 255.0f;
+        float ar = (float)blit_info->alpha[1] / 255.0f;
+        a[0] = a[3] = al;
+        a[1] = a[2] = ar;
+    } else if ((flags & TIG_ART_BLT_BLEND_ALPHA_LERP_Y) != 0) {
+        float at = (float)blit_info->alpha[0] / 255.0f;
+        float ab = (float)blit_info->alpha[3] / 255.0f;
+        a[0] = a[1] = at;
+        a[2] = a[3] = ab;
+    } else if ((flags & TIG_ART_BLT_BLEND_ALPHA_LERP_BOTH) != 0) {
+        a[0] = (float)blit_info->alpha[0] / 255.0f;
+        a[1] = (float)blit_info->alpha[1] / 255.0f;
+        a[2] = (float)blit_info->alpha[2] / 255.0f;
+        a[3] = (float)blit_info->alpha[3] / 255.0f;
+    }
+
+    // Resolve per-corner RGB lighting color.
+    if ((flags & TIG_ART_BLT_BLEND_COLOR_LERP) != 0 && blit_info->field_14 != NULL) {
+        SDL_FColor lc0 = tig_color_to_fcolor(blit_info->field_14[0], 1.0f);
+        SDL_FColor lc1 = tig_color_to_fcolor(blit_info->field_14[1], 1.0f);
+        SDL_FColor lc2 = tig_color_to_fcolor(blit_info->field_14[2], 1.0f);
+        SDL_FColor lc3 = tig_color_to_fcolor(blit_info->field_14[3], 1.0f);
+        if (blit_info->field_18 != NULL && blit_info->field_18->width > 0 && blit_info->field_18->height > 0) {
+            const TigRect* lr = blit_info->field_18;
+            float tx0 = SDL_clamp((float)(src.x - lr->x) / (float)lr->width, 0.0f, 1.0f);
+            float ty0 = SDL_clamp((float)(src.y - lr->y) / (float)lr->height, 0.0f, 1.0f);
+            float tx1 = SDL_clamp((float)(src.x + src.width - lr->x) / (float)lr->width, 0.0f, 1.0f);
+            float ty1 = SDL_clamp((float)(src.y + src.height - lr->y) / (float)lr->height, 0.0f, 1.0f);
+            c[0] = tig_fcolor_bilerp(lc0, lc1, lc2, lc3, tx0, ty0);
+            c[1] = tig_fcolor_bilerp(lc0, lc1, lc2, lc3, tx1, ty0);
+            c[2] = tig_fcolor_bilerp(lc0, lc1, lc2, lc3, tx1, ty1);
+            c[3] = tig_fcolor_bilerp(lc0, lc1, lc2, lc3, tx0, ty1);
+        } else {
+            c[0] = lc0;
+            c[1] = lc1;
+            c[2] = lc2;
+            c[3] = lc3;
+        }
+    } else if ((flags & TIG_ART_BLT_BLEND_COLOR_CONST) != 0) {
+        SDL_FColor cc = tig_color_to_fcolor(blit_info->color, 1.0f);
+        c[0] = c[1] = c[2] = c[3] = cc;
+    } else if ((flags & TIG_ART_BLT_BLEND_COLOR_ARRAY) != 0 && blit_info->field_14 != NULL) {
+        int x0 = SDL_clamp(src.x, 0, entry->orig_w - 1);
+        int x1 = SDL_clamp(src.x + src.width - 1, 0, entry->orig_w - 1);
+        SDL_FColor cl = tig_color_to_fcolor(blit_info->field_14[x0], 1.0f);
+        SDL_FColor cr = tig_color_to_fcolor(blit_info->field_14[x1], 1.0f);
+        c[0] = c[3] = cl;
+        c[1] = c[2] = cr;
+    } else if ((flags & (TIG_ART_BLT_PALETTE_ORIGINAL | TIG_ART_BLT_PALETTE_OVERRIDE)) != 0) {
+        SDL_FColor w = { 1.0f, 1.0f, 1.0f, 1.0f };
+        c[0] = c[1] = c[2] = c[3] = w;
+    } else {
+        SDL_FColor amb = tig_color_to_fcolor(tig_art_ambient_tint_get(blit_info->art_id), 1.0f);
+        c[0] = c[1] = c[2] = c[3] = amb;
+    }
+
+    for (i = 0; i < 4; i++) {
+        c[i].a = a[i];
+    }
+
+    cmd = tig_world_hd_cmd_push();
+    if (cmd == NULL) {
+        return;
+    }
+    cmd->type = TIG_WORLD_HD_CMD_ART;
+    cmd->u.art.tex = entry->tex;
+    cmd->u.art.art_id = blit_info->art_id;
+    cmd->u.art.cache_key = entry->key;
+    cmd->u.art.orig_w = entry->orig_w;
+    cmd->u.art.orig_h = entry->orig_h;
+    cmd->u.art.src_rect = src;
+    cmd->u.art.dst_rect = dst;
+    cmd->u.art.flags = flags;
+    SDL_memcpy(cmd->u.art.c, c, sizeof(c));
+    cmd->u.art.blend = blend;
+}
+
+void tig_video_world_hd_vbuf_blit(TigVideoBuffer* src_vbuf, const TigRect* src_rect, const TigRect* dst_rect, uint8_t alpha)
+{
+    TigWorldHdCmd* cmd;
+    SDL_Surface* snap;
+    SDL_Surface* src_surf;
+    int sx, sy, sw, sh;
+    bool has_ck;
+    uint32_t ck = 0;
+    int x, y;
+
+    if (!tig_video_world_hd_active() || src_vbuf == NULL || src_vbuf->surface == NULL || dst_rect == NULL) {
+        return;
+    }
+
+    src_surf = src_vbuf->surface;
+    sx = src_rect != NULL ? src_rect->x : 0;
+    sy = src_rect != NULL ? src_rect->y : 0;
+    sw = src_rect != NULL ? src_rect->width : src_surf->w;
+    sh = src_rect != NULL ? src_rect->height : src_surf->h;
+    if (sx < 0) { sw += sx; sx = 0; }
+    if (sy < 0) { sh += sy; sy = 0; }
+    if (sx + sw > src_surf->w) sw = src_surf->w - sx;
+    if (sy + sh > src_surf->h) sh = src_surf->h - sy;
+    if (sw <= 0 || sh <= 0) {
+        return;
+    }
+
+    snap = SDL_CreateSurface(sw, sh, SDL_PIXELFORMAT_ARGB8888);
+    if (snap == NULL) {
+        return;
+    }
+
+    has_ck = (src_vbuf->flags & TIG_VIDEO_BUFFER_COLOR_KEY) != 0;
+    ck = src_vbuf->color_key & 0x00FFFFFFu;
+
+    if (SDL_LockSurface(src_surf)) {
+        if (SDL_LockSurface(snap)) {
+            for (y = 0; y < sh; y++) {
+                const uint32_t* sp = (const uint32_t*)((const uint8_t*)src_surf->pixels + (sy + y) * src_surf->pitch) + sx;
+                uint32_t* dp = (uint32_t*)((uint8_t*)snap->pixels + y * snap->pitch);
+                for (x = 0; x < sw; x++) {
+                    uint32_t px = sp[x] & 0x00FFFFFFu;
+                    if (has_ck && px == ck) {
+                        dp[x] = 0x00000000u;
+                    } else {
+                        dp[x] = 0xFF000000u | px;
+                    }
+                }
+            }
+            SDL_UnlockSurface(snap);
+        }
+        SDL_UnlockSurface(src_surf);
+    }
+
+    cmd = tig_world_hd_cmd_push();
+    if (cmd == NULL) {
+        SDL_DestroySurface(snap);
+        return;
+    }
+    cmd->type = TIG_WORLD_HD_CMD_VBUF;
+    cmd->u.vbuf.surf = snap;
+    cmd->u.vbuf.dst_rect = *dst_rect;
+    cmd->u.vbuf.alpha = alpha;
+}
+
+static void tig_video_world_hd_flush(void)
+{
+    SDL_Renderer* renderer = tig_video_state.renderer;
+    int i;
+    static const int indices[6] = { 0, 1, 2, 0, 2, 3 };
+
+    tig_world_hd_frame_counter++;
+    if (tig_world_hd_cmd_count == 0) {
+        return;
+    }
+
+    SDL_SetGPURenderState(renderer, NULL);
+    SDL_SetRenderTarget(renderer, tig_video_state.world_hd_tex);
+    SDL_SetRenderDrawBlendMode(renderer, SDL_BLENDMODE_NONE);
+
+    for (i = 0; i < tig_world_hd_cmd_count; i++) {
+        TigWorldHdCmd* cmd = &tig_world_hd_cmds[i];
+        switch (cmd->type) {
+        case TIG_WORLD_HD_CMD_FILL: {
+            SDL_FRect r;
+            r.x = (float)(cmd->u.fill.rect.x * 2);
+            r.y = (float)(cmd->u.fill.rect.y * 2);
+            r.w = (float)(cmd->u.fill.rect.width * 2);
+            r.h = (float)(cmd->u.fill.rect.height * 2);
+            SDL_SetRenderDrawColor(renderer, cmd->u.fill.r, cmd->u.fill.g, cmd->u.fill.b, 255);
+            SDL_RenderFillRect(renderer, &r);
+            break;
+        }
+        case TIG_WORLD_HD_CMD_SCROLL: {
+            int dx2 = cmd->u.scroll.dx * 2;
+            int dy2 = cmd->u.scroll.dy * 2;
+            SDL_FRect src_r = { 0.0f, 0.0f, (float)tig_video_state.world_hd_w, (float)tig_video_state.world_hd_h };
+            SDL_FRect dst_r = { 0.0f, 0.0f, (float)tig_video_state.world_hd_w, (float)tig_video_state.world_hd_h };
+
+            if (dx2 < 0) {
+                src_r.x -= (float)dx2;
+                src_r.w += (float)dx2;
+                dst_r.w += (float)dx2;
+            } else {
+                dst_r.x += (float)dx2;
+                dst_r.w -= (float)dx2;
+                src_r.w -= (float)dx2;
+            }
+            if (dy2 < 0) {
+                src_r.y -= (float)dy2;
+                src_r.h += (float)dy2;
+                dst_r.h += (float)dy2;
+            } else {
+                dst_r.y += (float)dy2;
+                dst_r.h -= (float)dy2;
+                src_r.h -= (float)dy2;
+            }
+
+            if (src_r.w > 0.0f && src_r.h > 0.0f) {
+                SDL_SetRenderTarget(renderer, tig_video_state.world_hd_scratch);
+                SDL_RenderTexture(renderer, tig_video_state.world_hd_tex, &src_r, &src_r);
+                SDL_SetRenderTarget(renderer, tig_video_state.world_hd_tex);
+                SDL_SetRenderDrawColor(renderer, 0, 0, 0, 255);
+                SDL_RenderClear(renderer);
+                SDL_RenderTexture(renderer, tig_video_state.world_hd_scratch, &src_r, &dst_r);
+            } else {
+                SDL_SetRenderDrawColor(renderer, 0, 0, 0, 255);
+                SDL_RenderClear(renderer);
+            }
+            break;
+        }
+        case TIG_WORLD_HD_CMD_ART: {
+            SDL_Vertex verts[4];
+            float inv_w = 1.0f / (float)cmd->u.art.orig_w;
+            float inv_h = 1.0f / (float)cmd->u.art.orig_h;
+            float u0 = (float)cmd->u.art.src_rect.x * inv_w;
+            float u1 = (float)(cmd->u.art.src_rect.x + cmd->u.art.src_rect.width) * inv_w;
+            float v0 = (float)cmd->u.art.src_rect.y * inv_h;
+            float v1 = (float)(cmd->u.art.src_rect.y + cmd->u.art.src_rect.height) * inv_h;
+            unsigned int flip = cmd->u.art.flags & (TIG_ART_BLT_FLIP_X | TIG_ART_BLT_FLIP_Y);
+            if ((tig_art_id_flags_get(cmd->u.art.art_id) & 1) != 0) {
+                flip ^= TIG_ART_BLT_FLIP_X;
+            }
+            if ((flip & TIG_ART_BLT_FLIP_X) != 0) {
+                u0 = 1.0f - u0;
+                u1 = 1.0f - u1;
+            }
+            if ((flip & TIG_ART_BLT_FLIP_Y) != 0) {
+                v0 = 1.0f - v0;
+                v1 = 1.0f - v1;
+            }
+
+            float x0 = (float)(cmd->u.art.dst_rect.x * 2);
+            float y0 = (float)(cmd->u.art.dst_rect.y * 2);
+            float x1 = (float)((cmd->u.art.dst_rect.x + cmd->u.art.dst_rect.width) * 2);
+            float y1 = (float)((cmd->u.art.dst_rect.y + cmd->u.art.dst_rect.height) * 2);
+
+            verts[0].position.x = x0; verts[0].position.y = y0;
+            verts[0].tex_coord.x = u0; verts[0].tex_coord.y = v0;
+            verts[0].color = cmd->u.art.c[0];
+
+            verts[1].position.x = x1; verts[1].position.y = y0;
+            verts[1].tex_coord.x = u1; verts[1].tex_coord.y = v0;
+            verts[1].color = cmd->u.art.c[1];
+
+            verts[2].position.x = x1; verts[2].position.y = y1;
+            verts[2].tex_coord.x = u1; verts[2].tex_coord.y = v1;
+            verts[2].color = cmd->u.art.c[2];
+
+            verts[3].position.x = x0; verts[3].position.y = y1;
+            verts[3].tex_coord.x = u0; verts[3].tex_coord.y = v1;
+            verts[3].color = cmd->u.art.c[3];
+
+            SDL_SetTextureBlendMode(cmd->u.art.tex, cmd->u.art.blend);
+            SDL_RenderGeometry(renderer, cmd->u.art.tex, verts, 4, indices, 6);
+            break;
+        }
+        case TIG_WORLD_HD_CMD_VBUF: {
+            if (cmd->u.vbuf.surf != NULL) {
+                SDL_Texture* t = SDL_CreateTextureFromSurface(renderer, cmd->u.vbuf.surf);
+                if (t != NULL) {
+                    SDL_FRect dst_r;
+                    dst_r.x = (float)(cmd->u.vbuf.dst_rect.x * 2);
+                    dst_r.y = (float)(cmd->u.vbuf.dst_rect.y * 2);
+                    dst_r.w = (float)(cmd->u.vbuf.dst_rect.width * 2);
+                    dst_r.h = (float)(cmd->u.vbuf.dst_rect.height * 2);
+                    SDL_SetTextureScaleMode(t, SDL_SCALEMODE_LINEAR);
+                    SDL_SetTextureBlendMode(t, SDL_BLENDMODE_BLEND);
+                    SDL_SetTextureAlphaMod(t, cmd->u.vbuf.alpha);
+                    SDL_RenderTexture(renderer, t, NULL, &dst_r);
+                    SDL_DestroyTexture(t);
+                }
+            }
+            break;
+        }
+        }
+    }
+
+    SDL_SetRenderTarget(renderer, NULL);
+    tig_world_hd_cmds_clear();
+    tig_video_state.world_hd_has_drawn = true;
 }
 
 // 0x524830
@@ -2534,9 +3427,9 @@ int tig_video_screenshot_make_internal(int key)
         return TIG_ERR_IO;
     }
 
-    // REMASTER: With the smooth filter, capture the final picture on the next
-    // frame so the screenshot shows exactly what is on screen.
-    if (tig_video_state.upscale_filter == 1) {
+    // REMASTER: With the smooth filter or WorldHD, capture the final GPU picture
+    // on the next frame so PrintScreen shows exactly what is on screen.
+    if (tig_video_state.upscale_filter == 1 || tig_video_state.world_hd) {
         tig_video_capture_request(path);
         return TIG_OK;
     }

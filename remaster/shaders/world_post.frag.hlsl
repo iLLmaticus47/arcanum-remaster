@@ -365,6 +365,19 @@ float triangular_dither(float2 screen_pos)
     return (n1 + n2 - 1.0) / 255.0;
 }
 
+// 4-tap Rotated-Grid Supersampling (RGSS) for crisp, shimmer-free downsampling
+// when rendering a 2x HD world buffer (e.g. 2560x1440) onto 1080p/900p screens.
+float3 sample_supersampled(float2 uv, float2 du, float2 dv)
+{
+    float2 o1 =  0.375 * du + 0.125 * dv;
+    float2 o2 = -0.125 * du + 0.375 * dv;
+    float3 c0 = u_texture.Sample(u_sampler, uv + o1).rgb;
+    float3 c1 = u_texture.Sample(u_sampler, uv - o1).rgb;
+    float3 c2 = u_texture.Sample(u_sampler, uv + o2).rgb;
+    float3 c3 = u_texture.Sample(u_sampler, uv - o2).rgb;
+    return (c0 + c1 + c2 + c3) * 0.25;
+}
+
 PSOutput main(PSInput input)
 {
     PSOutput output;
@@ -372,16 +385,28 @@ PSOutput main(PSInput input)
     float2 du = float2(ddx(input.v_uv).x, 0.0);
     float2 dv = float2(0.0, ddy(input.v_uv).y);
 
-    // 1. Directional anisotropic upscaling (FSR 1 EASU-style).
-    float3 color = resample_easu(input.v_uv);
-
-    // 2. RCAS contrast-adaptive sharpening.
-    if (params.x > 0.0) {
-        float3 b = resample_easu(input.v_uv - dv);
-        float3 d = resample_easu(input.v_uv - du);
-        float3 f = resample_easu(input.v_uv + du);
-        float3 h = resample_easu(input.v_uv + dv);
-        color = saturate(rcas(b, d, color, f, h, params.x));
+    // Choose between RGSS downsampling (when WorldHD source > output resolution)
+    // and FSR 1 EASU directional upscaling (when stretching 1x world or 2x -> 4K).
+    float texels_per_pixel = abs(du.x) * source_size.x;
+    float3 color;
+    if (texels_per_pixel > 1.05) {
+        color = sample_supersampled(input.v_uv, du, dv);
+        if (params.x > 0.0) {
+            float3 b = sample_supersampled(input.v_uv - dv, du, dv);
+            float3 d = sample_supersampled(input.v_uv - du, du, dv);
+            float3 f = sample_supersampled(input.v_uv + du, du, dv);
+            float3 h = sample_supersampled(input.v_uv + dv, du, dv);
+            color = saturate(rcas(b, d, color, f, h, params.x * 0.75));
+        }
+    } else {
+        color = resample_easu(input.v_uv);
+        if (params.x > 0.0) {
+            float3 b = resample_easu(input.v_uv - dv);
+            float3 d = resample_easu(input.v_uv - du);
+            float3 f = resample_easu(input.v_uv + du);
+            float3 h = resample_easu(input.v_uv + dv);
+            color = saturate(rcas(b, d, color, f, h, params.x));
+        }
     }
 
     // 3. Linear-space 2.5D relief lighting, bloom, grading & vignette.

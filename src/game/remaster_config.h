@@ -34,6 +34,14 @@ typedef struct RemasterConfig {
     float atmosphere;
     float vignette;
     float relief;
+
+    // Opt-in HD texture packs (loaded from local `hd\` folder when present).
+    bool world_hd;
+    bool hd_tiles;
+    bool hd_walls;
+    bool hd_scenery;
+    bool hd_critters;
+    bool hd_portraits;
 } RemasterConfig;
 
 void remaster_config_load(void);

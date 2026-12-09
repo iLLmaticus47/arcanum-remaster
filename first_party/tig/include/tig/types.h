@@ -160,7 +160,19 @@ typedef struct TigInitInfo {
     float atmosphere;
     float vignette;
     float relief;
+
+    // REMASTER: GPU 2x HD world rendering (smooth GPU renderer only).
+    // `world_hd_mask` selects which art categories load 2x HD textures from `hd\`.
+    bool world_hd;
+    unsigned int world_hd_mask;
 } TigInitInfo;
+
+// REMASTER: Bitmask flags for `TigInitInfo::world_hd_mask`.
+#define TIG_WORLD_HD_TILES    0x01u
+#define TIG_WORLD_HD_WALLS    0x02u
+#define TIG_WORLD_HD_SCENERY  0x04u
+#define TIG_WORLD_HD_CRITTERS 0x08u
+#define TIG_WORLD_HD_ALL      (TIG_WORLD_HD_TILES | TIG_WORLD_HD_WALLS | TIG_WORLD_HD_SCENERY | TIG_WORLD_HD_CRITTERS)
 
 #ifdef __cplusplus
 }

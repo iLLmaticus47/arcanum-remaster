@@ -614,7 +614,13 @@ int tig_art_blit(TigArtBlitInfo* blit_info)
         vb_blit_info.src_video_buffer = video_buffer;
         vb_blit_info.dst_rect = mut_art_blit_info.dst_rect;
         vb_blit_info.dst_video_buffer = mut_art_blit_info.dst_video_buffer;
-        return tig_video_buffer_blit(&vb_blit_info);
+        rc = tig_video_buffer_blit(&vb_blit_info);
+        if (rc == TIG_OK
+            && tig_video_world_hd_active()
+            && mut_art_blit_info.dst_video_buffer == tig_video_world_buffer_get()) {
+            tig_video_world_hd_art_blit(&mut_art_blit_info);
+        }
+        return rc;
     }
 
     if ((mut_art_blit_info.flags & TIG_ART_BLT_BLEND_ANY) != 0) {
@@ -662,11 +668,27 @@ int tig_art_blit(TigArtBlitInfo* blit_info)
             vb_blit_info.src_video_buffer = mut_art_blit_info.scratch_video_buffer;
             vb_blit_info.dst_rect = mut_art_blit_info.dst_rect;
             vb_blit_info.dst_video_buffer = mut_art_blit_info.dst_video_buffer;
-            return tig_video_buffer_blit(&vb_blit_info);
+            rc = tig_video_buffer_blit(&vb_blit_info);
+            if (rc == TIG_OK
+                && tig_video_world_hd_active()
+                && mut_art_blit_info.dst_video_buffer == tig_video_world_buffer_get()) {
+                tig_video_world_hd_art_blit(&mut_art_blit_info);
+            }
+            return rc;
         }
     }
 
-    return art_blit(cache_entry_index, &mut_art_blit_info);
+    rc = art_blit(cache_entry_index, &mut_art_blit_info);
+
+    // REMASTER: Mirror world art blits into the GPU 2x HD world renderer
+    // (after `art_blit` so cache indices used above are never disturbed).
+    if (rc == TIG_OK
+        && tig_video_world_hd_active()
+        && mut_art_blit_info.dst_video_buffer == tig_video_world_buffer_get()) {
+        tig_video_world_hd_art_blit(&mut_art_blit_info);
+    }
+
+    return rc;
 }
 
 // 0x502700
@@ -5645,6 +5667,121 @@ int tig_art_cache_entry_compare_name(const void* va, const void* vb)
 int tig_art_path_get(tig_art_id_t art_id, char* path, size_t maxlen)
 {
     return tig_art_build_path(art_id, path, maxlen);
+}
+
+// REMASTER: Queries the ambient indoor/outdoor tint color for `art_id`
+// (returns pure white when the art is not ambient-tinted).
+tig_color_t tig_art_ambient_tint_get(tig_art_id_t art_id)
+{
+    TigPaletteModifyInfo modify_info;
+
+    if (dword_604744 != NULL) {
+        memset(&modify_info, 0, sizeof(modify_info));
+        if (dword_604744(art_id, &modify_info)
+            && (modify_info.flags & TIG_PALETTE_MODIFY_TINT) != 0) {
+            return modify_info.tint_color;
+        }
+    }
+
+    return tig_color_make(255, 255, 255);
+}
+
+// REMASTER: Decodes a single cached `.ART` frame to a 32-bit ARGB8888 surface
+// (index 0 = transparent) for the GPU WorldHD renderer fallback/override path.
+SDL_Surface* tig_art_decode_rgba(tig_art_id_t art_id, TigPalette* override_palette, bool original_palette, int* out_w, int* out_h)
+{
+    int cache_entry_index;
+    TigArtCacheEntry* art;
+    TigArtFileFrameData* frm;
+    TigPalette* plt;
+    int type;
+    int rotation;
+    int frame;
+    int palette;
+    uint8_t* src_pixels;
+    SDL_Surface* surf;
+    int x;
+    int y;
+
+    cache_entry_index = sub_51AA90(art_id);
+    if (cache_entry_index == -1) {
+        return NULL;
+    }
+
+    art = &(tig_art_cache_entries[cache_entry_index]);
+    type = tig_art_type(art_id);
+    rotation = tig_art_id_rotation_get(art_id);
+    if ((art->hdr.flags & 1) != 0) {
+        rotation = 0;
+    } else if ((type == TIG_ART_TYPE_WALL || type == TIG_ART_TYPE_PORTAL) && (rotation & 1) != 0) {
+        rotation--;
+    }
+    if (rotation < 0 || rotation >= MAX_ROTATIONS || art->hdr.frames_tbl[rotation] == NULL || art->pixels_tbl[rotation] == NULL) {
+        rotation = 0;
+        if (art->hdr.frames_tbl[0] == NULL || art->pixels_tbl[0] == NULL) {
+            return NULL;
+        }
+    }
+
+    frame = tig_art_id_frame_get(art_id);
+    if (frame < 0 || frame >= art->hdr.num_frames) {
+        frame = 0;
+    }
+
+    frm = &(art->hdr.frames_tbl[rotation][frame]);
+    src_pixels = art->pixels_tbl[rotation][frame];
+    if (frm->width <= 0 || frm->height <= 0 || src_pixels == NULL) {
+        return NULL;
+    }
+
+    if (override_palette != NULL) {
+        plt = override_palette;
+    } else {
+        palette = tig_art_id_palette_get(art_id);
+        if (palette < 0 || palette >= MAX_PALETTES) {
+            palette = 0;
+        }
+        plt = original_palette ? art->hdr.palette_tbl[palette] : art->palette_tbl[palette];
+        if (plt == NULL) {
+            plt = original_palette ? art->hdr.palette_tbl[0] : art->palette_tbl[0];
+        }
+        if (plt == NULL) {
+            plt = art->hdr.palette_tbl[0];
+        }
+    }
+    if (plt == NULL) {
+        return NULL;
+    }
+
+    surf = SDL_CreateSurface(frm->width, frm->height, SDL_PIXELFORMAT_ARGB8888);
+    if (surf == NULL) {
+        return NULL;
+    }
+
+    if (SDL_LockSurface(surf)) {
+        for (y = 0; y < frm->height; y++) {
+            uint32_t* dst = (uint32_t*)((uint8_t*)surf->pixels + y * surf->pitch);
+            const uint8_t* src = src_pixels + y * frm->width;
+            for (x = 0; x < frm->width; x++) {
+                uint8_t idx = src[x];
+                if (idx == 0) {
+                    dst[x] = 0x00000000u;
+                } else {
+                    dst[x] = 0xFF000000u | (plt->colors[idx] & 0x00FFFFFFu);
+                }
+            }
+        }
+        SDL_UnlockSurface(surf);
+    }
+
+    if (out_w != NULL) {
+        *out_w = frm->width;
+    }
+    if (out_h != NULL) {
+        *out_h = frm->height;
+    }
+
+    return surf;
 }
 
 // 0x51AE50
