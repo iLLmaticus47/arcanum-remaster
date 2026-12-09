@@ -34,6 +34,11 @@ typedef struct RemasterConfig {
     float atmosphere;
     float vignette;
     float relief;
+    float water_fx;
+    float fog_fx;
+
+    // Smooth mouse-wheel camera zoom in the isometric world.
+    bool camera_zoom;
 
     // Opt-in HD texture packs (loaded from local `hd\` folder when present).
     bool world_hd;
@@ -45,6 +50,9 @@ typedef struct RemasterConfig {
 } RemasterConfig;
 
 void remaster_config_load(void);
+void remaster_config_save(void);
 const RemasterConfig* remaster_config_get(void);
+RemasterConfig* remaster_config_get_mut(void);
+void remaster_config_apply_live(void);
 
 #endif /* GAME_REMASTER_CONFIG_H_ */

@@ -7,11 +7,14 @@
 
 #include <SDL3/SDL_stdinc.h>
 
+#include "tig/types.h"
+#include "tig/video.h"
+
 #define REMASTER_CONFIG_PATH "remaster.ini"
 
 static void remaster_config_parse_line(char* line);
 static char* remaster_config_trim(char* str);
-static void remaster_config_write_default(void);
+static void remaster_config_write_file(const RemasterConfig* cfg);
 
 static RemasterConfig remaster_config;
 
@@ -29,6 +32,9 @@ void remaster_config_load(void)
     remaster_config.atmosphere = 0.65f;
     remaster_config.vignette = 0.35f;
     remaster_config.relief = 0.75f;
+    remaster_config.water_fx = 0.65f;
+    remaster_config.fog_fx = 0.45f;
+    remaster_config.camera_zoom = true;
     remaster_config.world_hd = true;
     remaster_config.hd_tiles = true;
     remaster_config.hd_walls = true;
@@ -38,7 +44,7 @@ void remaster_config_load(void)
 
     stream = fopen(REMASTER_CONFIG_PATH, "rt");
     if (stream == NULL) {
-        remaster_config_write_default();
+        remaster_config_write_file(&remaster_config);
         return;
     }
 
@@ -49,9 +55,41 @@ void remaster_config_load(void)
     fclose(stream);
 }
 
+void remaster_config_save(void)
+{
+    remaster_config_write_file(&remaster_config);
+}
+
 const RemasterConfig* remaster_config_get(void)
 {
     return &remaster_config;
+}
+
+RemasterConfig* remaster_config_get_mut(void)
+{
+    return &remaster_config;
+}
+
+void remaster_config_apply_live(void)
+{
+    unsigned int mask = 0u;
+    if (remaster_config.hd_tiles) mask |= TIG_WORLD_HD_TILES;
+    if (remaster_config.hd_walls) mask |= TIG_WORLD_HD_WALLS;
+    if (remaster_config.hd_scenery) mask |= TIG_WORLD_HD_SCENERY;
+    if (remaster_config.hd_critters) mask |= TIG_WORLD_HD_CRITTERS;
+
+    tig_video_post_settings_set(
+        remaster_config.sharpen,
+        remaster_config.bloom,
+        remaster_config.atmosphere,
+        remaster_config.vignette,
+        remaster_config.relief,
+        remaster_config.water_fx,
+        remaster_config.fog_fx);
+    tig_video_world_hd_set(remaster_config.world_hd, mask);
+    if (!remaster_config.camera_zoom) {
+        tig_video_world_zoom_reset();
+    }
 }
 
 void remaster_config_parse_line(char* line)
@@ -154,6 +192,39 @@ void remaster_config_parse_line(char* line)
         return;
     }
 
+    if (SDL_strcasecmp(key, "WaterFX") == 0) {
+        if (SDL_strcasecmp(value, "off") == 0) {
+            remaster_config.water_fx = 0.0f;
+        } else {
+            number = strtof(value, &end);
+            if (end != value && number >= 0.0f && number <= 1.0f) {
+                remaster_config.water_fx = number;
+            }
+        }
+        return;
+    }
+
+    if (SDL_strcasecmp(key, "FogFX") == 0) {
+        if (SDL_strcasecmp(value, "off") == 0) {
+            remaster_config.fog_fx = 0.0f;
+        } else {
+            number = strtof(value, &end);
+            if (end != value && number >= 0.0f && number <= 1.0f) {
+                remaster_config.fog_fx = number;
+            }
+        }
+        return;
+    }
+
+    if (SDL_strcasecmp(key, "CameraZoom") == 0) {
+        if (SDL_strcasecmp(value, "on") == 0 || SDL_strcmp(value, "1") == 0) {
+            remaster_config.camera_zoom = true;
+        } else if (SDL_strcasecmp(value, "off") == 0 || SDL_strcmp(value, "0") == 0) {
+            remaster_config.camera_zoom = false;
+        }
+        return;
+    }
+
     if (SDL_strcasecmp(key, "WorldHD") == 0) {
         if (SDL_strcasecmp(value, "on") == 0 || SDL_strcmp(value, "1") == 0) {
             remaster_config.world_hd = true;
@@ -248,7 +319,7 @@ char* remaster_config_trim(char* str)
     return str;
 }
 
-void remaster_config_write_default(void)
+void remaster_config_write_file(const RemasterConfig* cfg)
 {
     FILE* stream;
 
@@ -257,59 +328,61 @@ void remaster_config_write_default(void)
         return;
     }
 
-    fputs("; Arcanum Remaster settings\n"
+    fputs("; Arcanum Remaster settings (editable here or in-game via Options -> Video)\n"
           ";\n"
           "; UiScale: how many times the interface (bars, inventory, dialogue,\n"
           "; menus, text) is magnified on screen, independently of the world.\n"
-          ";   1.5  = 150% (default)\n"
-          ";   auto = original 800x600 layout fills the screen height\n"
-          ";   off  = interface at the same scale as the world\n"
-          "UiScale = 1.5\n"
-          "\n"
-          "; Filter: how the picture is stretched to the screen.\n"
-          ";   smooth = high-quality resampling on the GPU (default)\n"
-          ";   sharp  = crisp pixel scaling\n"
-          "Filter = smooth\n"
-          "\n"
-          "; Sharpen: restores detail lost when the world is stretched (smooth filter\n"
-          "; only). 0 = off, 1 = strongest; 0.6 is the default.\n"
-          "Sharpen = 0.6\n"
-          "\n"
-          "; Bloom: light-aware glow for lamps, fire and spells (smooth filter only).\n"
-          "; 0 = off, 1 = strongest; 0.65 is the default.\n"
-          "Bloom = 0.65\n"
-          "\n"
-          "; Atmosphere: subtle contrast, vibrance, steampunk split-tone and debanding\n"
-          "; on the world layer (smooth filter only). 0 = off, 1 = strongest; 0.65 default.\n"
-          "Atmosphere = 0.65\n"
-          "\n"
-          "; Vignette: gentle edge darkening on the world viewport (smooth filter only).\n"
-          "; 0 = off, 1 = strongest; 0.35 is the default.\n"
-          "Vignette = 0.35\n"
-          "\n"
-          "; Relief: real-time 2.5D normal-map lighting, micro-AO cavity depth and\n"
-          "; specular glints from lights (smooth filter only). 0 = off .. 1; 0.75 default.\n"
-          "Relief = 0.75\n"
-          "\n"
-          "; WorldHD: GPU 2x HD world rendering (uses locally built textures from hd\\,\n"
-          "; smooth filter only). Set to off to use the original 1x world.\n"
-          "WorldHD = on\n"
-          "\n"
-          "; Per-category HD texture toggles (mix and match; off keeps original art):\n"
-          "HdTiles = on\n"
-          "HdWalls = on\n"
-          "HdScenery = on\n"
-          "HdCritters = on\n"
-          "HdPortraits = on\n"
-          "\n"
-          "; UiHD: draw the interface at twice its size internally (sharp text, and\n"
-          "; HD interface art if you built it). on / off\n"
-          "UiHD = off\n"
-          "\n"
-          "; TextScale: how many times larger the dialogue options are drawn\n"
-          "; (1 = original size, up to 3). Default 1.5.\n"
-          "TextScale = 1.5\n",
+          ";   1.5  = 150% (default), auto = 800x600 fills height, off = 1:1\n",
         stream);
+    if (cfg->ui_scale == REMASTER_UI_SCALE_AUTO) {
+        fputs("UiScale = auto\n\n", stream);
+    } else if (cfg->ui_scale == REMASTER_UI_SCALE_OFF) {
+        fputs("UiScale = off\n\n", stream);
+    } else {
+        fprintf(stream, "UiScale = %.2f\n\n", cfg->ui_scale);
+    }
+
+    fprintf(stream,
+        "; Filter: smooth (GPU shader, default) or sharp (pixel scaling)\n"
+        "Filter = %s\n\n"
+        "; World post-processing (0 = off .. 1 = strongest; smooth GPU filter only):\n"
+        "Sharpen = %.2f\n"
+        "Bloom = %.2f\n"
+        "Atmosphere = %.2f\n"
+        "Vignette = %.2f\n"
+        "Relief = %.2f\n"
+        "WaterFX = %.2f\n"
+        "FogFX = %.2f\n\n"
+        "; CameraZoom: smooth mouse-wheel camera zoom over the isometric world.\n"
+        "CameraZoom = %s\n\n"
+        "; WorldHD: GPU 2x HD world rendering & smooth cutaway walls.\n"
+        "WorldHD = %s\n\n"
+        "; Per-category HD texture toggles (mix and match; off keeps original art):\n"
+        "HdTiles = %s\n"
+        "HdWalls = %s\n"
+        "HdScenery = %s\n"
+        "HdCritters = %s\n"
+        "HdPortraits = %s\n\n"
+        "; UiHD & dialogue text scaling:\n"
+        "UiHD = %s\n"
+        "TextScale = %.2f\n",
+        cfg->filter == 1 ? "smooth" : "sharp",
+        cfg->sharpen,
+        cfg->bloom,
+        cfg->atmosphere,
+        cfg->vignette,
+        cfg->relief,
+        cfg->water_fx,
+        cfg->fog_fx,
+        cfg->camera_zoom ? "on" : "off",
+        cfg->world_hd ? "on" : "off",
+        cfg->hd_tiles ? "on" : "off",
+        cfg->hd_walls ? "on" : "off",
+        cfg->hd_scenery ? "on" : "off",
+        cfg->hd_critters ? "on" : "off",
+        cfg->hd_portraits ? "on" : "off",
+        cfg->ui_hd ? "on" : "off",
+        cfg->text_scale);
 
     fclose(stream);
 }

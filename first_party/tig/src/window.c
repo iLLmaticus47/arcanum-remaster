@@ -406,8 +406,16 @@ void tig_window_screen_size(int* width_ptr, int* height_ptr)
 void tig_window_screen_to_world(int* x_ptr, int* y_ptr)
 {
     if (tig_window_world_width > 0) {
-        *x_ptr = (int)((int64_t)*x_ptr * tig_window_world_width / tig_window_screen_rect.width);
-        *y_ptr = (int)((int64_t)*y_ptr * tig_window_world_height / tig_window_screen_rect.height);
+        float zoom = tig_video_world_zoom_get();
+        if (zoom > 1.0005f) {
+            float nx = ((float)*x_ptr / (float)tig_window_screen_rect.width - 0.5f) / zoom + 0.5f;
+            float ny = ((float)*y_ptr / (float)tig_window_screen_rect.height - 0.5f) / zoom + 0.5f;
+            *x_ptr = (int)(nx * (float)tig_window_world_width);
+            *y_ptr = (int)(ny * (float)tig_window_world_height);
+        } else {
+            *x_ptr = (int)((int64_t)*x_ptr * tig_window_world_width / tig_window_screen_rect.width);
+            *y_ptr = (int)((int64_t)*y_ptr * tig_window_world_height / tig_window_screen_rect.height);
+        }
     }
 }
 

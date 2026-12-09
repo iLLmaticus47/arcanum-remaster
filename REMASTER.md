@@ -83,8 +83,32 @@ source (32-bit).
     anti-ringing for smooth 2:1 isometric edges), FSR 1 RCAS sharpening, 2.5D relief &
     micro-AO lighting, linear-space bloom with soft highlight roll-off, subtle steampunk
     color grading (shadow-preserving contrast, smart vibrance, cool-shadow/warm-highlight
-    split-tone), gentle viewport vignette, and triangular-PDF dithering to eliminate 8-bit
-    banding. The interface layer stays untouched.
+    split-tone), gentle zoom-aware viewport vignette, and triangular-PDF dithering to
+    eliminate 8-bit banding. The interface layer stays untouched.
+  - Animated water (`WaterFX`, `-waterfx:0..1|off`, default `0.65`): engine-driven GPU
+    alpha mask (`a_name_tile_is_water` checking `TILE_SOUND_WATER` on both primary and
+    edge tile materials; opaque walls, bridges, docks and wading characters automatically
+    mask out) driving subtle multi-wave ripples, caustic webs, and dynamic reflections of
+    nearby lights strictly on water surfaces.
+  - Victorian fog & dungeon dust (`FogFX`, `-fogfx:0..1|off`, default `0.45`): slow
+    drifting 3-octave mist (cool silver outdoors, warm dusty haze underground) with
+    soft volumetric scattering and light-catching dust motes around active point lights,
+    strictly masked off pitch-black unexplored fog-of-war.
+- Smooth mouse-wheel camera zoom (`CameraZoom = on|off`, `-camerazoom:on|off`, default `on`,
+  plus `-zoom:1..2` test switch): scrolling the mouse wheel over the isometric world
+  smoothly zooms `1.0x` to `2.0x` with exponential damping while keeping the UI layer fixed;
+  `tig_window_screen_to_world` applies the exact inverse transform so clicking, hovering,
+  looting and targeting stay pixel-accurate at any zoom level. Wheel events over the bottom
+  message log, inventory, logbook, town map or other UI windows continue to scroll those UI
+  elements normally.
+- In-game graphics controls (`Options > Video`, `options_ui.c`): expanded with a 4-page
+  `Video Page` switcher (`General 1/4`, `Effects 2/4`, `HD Pack 3/4`, `Camera 4/4`) giving
+  direct live toggles and 0–10 sliders for `Graphics Mode` (`Custom` / `Remaster` /
+  `Original` one-click preset), `World HD (2x)`, `Bloom`, `Atmosphere`, `2.5D Relief`,
+  `Vignette`, `Animated Water`, `Victorian Fog`, `World Sharpen`, individual HD categories
+  (`HD Ground Tiles`, `HD Walls`, `HD Scenery`, `HD Critters`, `HD Portraits`), `WASD
+  Movement`, and `Mouse Zoom`. Every change applies live immediately and saves to
+  `remaster.ini` (`remaster_config_save`).
 - HD interface (`UiHD = on` in `remaster.ini`, `-uihd:on|off`): interface windows are drawn
   into buffers twice their size. Art blitted plainly into them is taken from
   `hd\<art path>_f<frame>.bmp` when present (32-bit with alpha, exactly 2x), otherwise the

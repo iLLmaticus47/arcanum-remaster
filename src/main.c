@@ -10,6 +10,7 @@
 
 #include <tig/tig.h>
 
+#include "game/a_name.h"
 #include "game/ai.h"
 #include "game/anim.h"
 #include "game/combat.h"
@@ -348,6 +349,25 @@ int main(int argc, char** argv)
                 init_info.relief = strncmp(arg + 8, "off", 3) == 0 ? 0.0f : SDL_clamp((float)atof(arg + 8), 0.0f, 1.0f);
             }
         }
+        init_info.water_fx = remaster_config->water_fx;
+        {
+            const char* arg = strstr(lpCmdLine, "-waterfx:");
+            if (arg != NULL) {
+                init_info.water_fx = strncmp(arg + 9, "off", 3) == 0 ? 0.0f : SDL_clamp((float)atof(arg + 9), 0.0f, 1.0f);
+            }
+        }
+        init_info.fog_fx = remaster_config->fog_fx;
+        {
+            const char* arg = strstr(lpCmdLine, "-fogfx:");
+            if (arg != NULL) {
+                init_info.fog_fx = strncmp(arg + 7, "off", 3) == 0 ? 0.0f : SDL_clamp((float)atof(arg + 7), 0.0f, 1.0f);
+            }
+        }
+        {
+            RemasterConfig* mcfg = remaster_config_get_mut();
+            if (strstr(lpCmdLine, "-camerazoom:on") != NULL) mcfg->camera_zoom = true;
+            else if (strstr(lpCmdLine, "-camerazoom:off") != NULL) mcfg->camera_zoom = false;
+        }
 
         // REMASTER: GPU 2x HD world rendering & per-category HD art toggles.
         init_info.world_hd = remaster_config->world_hd;
@@ -401,6 +421,18 @@ int main(int argc, char** argv)
 
     if (tig_init(&init_info) != TIG_OK) {
         return EXIT_SUCCESS; // FIXME: Should be `EXIT_FAILURE`.
+    }
+
+    // REMASTER: Register water tile checker for animated GPU water mask and optional `-zoom:` CLI test switch.
+    tig_video_world_water_checker_set(a_name_tile_is_water);
+    {
+        const char* zarg = strstr(lpCmdLine, "-zoom:");
+        if (zarg != NULL) {
+            float z = (float)atof(zarg + 6);
+            if (z >= 1.0f && z <= 2.0f) {
+                tig_video_world_zoom_set_target(z);
+            }
+        }
     }
 
     screenshotter.key = SDL_SCANCODE_F12;

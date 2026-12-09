@@ -837,6 +837,55 @@ int a_name_tile_sound(tig_art_id_t aid)
     }
 }
 
+static bool a_name_tile_material_is_water(int type, int flippable, int num)
+{
+    if (type) {
+        if (flippable) {
+            if (outdoor_flippable_tile_sounds == NULL || num < 0 || num >= num_outdoor_flippable_names) return false;
+            return outdoor_flippable_tile_sounds[num] == TILE_SOUND_WATER;
+        } else {
+            if (outdoor_non_flippable_tile_sounds == NULL || num < 0 || num >= num_outdoor_non_flippable_names) return false;
+            return outdoor_non_flippable_tile_sounds[num] == TILE_SOUND_WATER;
+        }
+    } else {
+        if (flippable) {
+            if (indoor_flippable_tile_sounds == NULL || num < 0 || num >= num_indoor_flippable_names) return false;
+            return indoor_flippable_tile_sounds[num] == TILE_SOUND_WATER;
+        } else {
+            if (indoor_non_flippable_tile_sounds == NULL || num < 0 || num >= num_indoor_non_flippable_names) return false;
+            return indoor_non_flippable_tile_sounds[num] == TILE_SOUND_WATER;
+        }
+    }
+}
+
+// REMASTER: Safe water material check (checks both primary and edge materials)
+// for the GPU animated water mask.
+bool a_name_tile_is_water(tig_art_id_t aid)
+{
+    int type;
+    int num1, num2;
+    int flippable1, flippable2;
+
+    if (aid == TIG_ART_ID_INVALID || tig_art_type(aid) != TIG_ART_TYPE_TILE) {
+        return false;
+    }
+
+    type = tig_art_tile_id_type_get(aid);
+    num1 = tig_art_tile_id_num1_get(aid);
+    flippable1 = tig_art_tile_id_flippable1_get(aid);
+    if (a_name_tile_material_is_water(type, flippable1, num1)) {
+        return true;
+    }
+
+    num2 = tig_art_tile_id_num2_get(aid);
+    flippable2 = tig_art_tile_id_flippable2_get(aid);
+    if ((num2 != 0 || flippable2 != 0) && a_name_tile_material_is_water(type, flippable2, num2)) {
+        return true;
+    }
+
+    return false;
+}
+
 // 0x4EBC40
 void sub_4EBC40(void)
 {

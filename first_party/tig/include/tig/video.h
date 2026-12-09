@@ -138,12 +138,21 @@ void tig_video_world_invalidate(const TigRect* rect); // REMASTER: changed part 
 void tig_video_world_lights_set(const TigVideoWorldLight* lights, int count, float outdoor_r, float outdoor_g, float outdoor_b);
 void tig_video_capture_request(const char* path);
 
-// REMASTER: GPU 2x HD world rendering (WorldHD).
+// REMASTER: GPU 2x HD world rendering (WorldHD), live graphics settings, water mask & camera zoom.
+typedef bool (*TigVideoWaterChecker)(tig_art_id_t art_id);
 bool tig_video_world_hd_active(void);
 void tig_video_world_hd_fill(const TigRect* rect, tig_color_t color);
 void tig_video_world_hd_scroll(int dx, int dy);
 void tig_video_world_hd_art_blit(const TigArtBlitInfo* blit_info);
 void tig_video_world_hd_vbuf_blit(TigVideoBuffer* src_vbuf, const TigRect* src_rect, const TigRect* dst_rect, uint8_t alpha);
+void tig_video_world_water_checker_set(TigVideoWaterChecker checker);
+void tig_video_post_settings_set(float sharpen, float bloom, float atmosphere, float vignette, float relief, float water_fx, float fog_fx);
+void tig_video_world_hd_set(bool enabled, unsigned int category_mask);
+void tig_video_world_zoom_step(int wheel_dy);
+void tig_video_world_zoom_set_target(float zoom);
+void tig_video_world_zoom_reset(void);
+float tig_video_world_zoom_get(void);
+float tig_video_world_zoom_get_target(void);
 
 // REMASTER: HD interface layer.
 int tig_video_ui_hd_scale_get(void);

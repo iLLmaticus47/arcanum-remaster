@@ -160,6 +160,8 @@ typedef struct TigInitInfo {
     float atmosphere;
     float vignette;
     float relief;
+    float water_fx;
+    float fog_fx;
 
     // REMASTER: GPU 2x HD world rendering (smooth GPU renderer only).
     // `world_hd_mask` selects which art categories load 2x HD textures from `hd\`.
