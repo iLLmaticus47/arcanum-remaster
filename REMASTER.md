@@ -65,18 +65,26 @@ source (32-bit).
   RCAS pass of AMD FSR 1 (MIT license), which restores detail lost to stretching without
   halos. `Sharpen = 0..1` in `remaster.ini` (default 0.6, 0 = off; `-sharpen:` overrides).
   The interface is not sharpened.
-- World post-processing (`Bloom`, `Atmosphere`, `Vignette` in `remaster.ini`; `-bloom:`,
-  `-atmosphere:`, `-vignette:` override, `0..1` or `off`, smooth GPU filter only):
+- World post-processing (`Bloom`, `Atmosphere`, `Vignette`, `Relief` in `remaster.ini`;
+  `-bloom:`, `-atmosphere:`, `-vignette:`, `-relief:` override, `0..1` or `off`, smooth GPU
+  filter only):
+  - Real-time 2.5D surface relief (`remaster/shaders/world_normal.frag.hlsl`): derives a
+    multi-scale Scharr normal map, micro-AO cavity factor and specular sheen mask from the
+    world buffer (guarded at fog-of-war borders), enabling per-pixel isometric key relief,
+    dynamic 2.5D point-light bump shading and Blinn-Phong micro-specular glints from
+    `light.c`'s active lights.
   - Light-aware dual-octave bloom (`remaster/shaders/bloom_extract.frag.hlsl`,
     `bloom_blur.frag.hlsl`): combines a Karis-weighted bright pass with the engine's active
     point light list from `light.c` (gas lamps, torches, fires, spells, follower lights) in
     half/quarter/eighth-resolution 16-bit float targets, masked so unexplored black areas
     never receive glow bleed.
-  - World upscale & grading (`remaster/shaders/world_post.frag.hlsl`): edge-aware Lanczos-2
-    with subtle diagonal anti-aliasing, FSR 1 RCAS sharpening, linear-space bloom with soft
-    highlight roll-off, subtle steampunk color grading (shadow-preserving contrast, smart
-    vibrance, cool-shadow/warm-highlight split-tone), gentle viewport vignette, and
-    triangular-PDF dithering to eliminate 8-bit banding. The interface layer stays untouched.
+  - World upscale & grading (`remaster/shaders/world_post.frag.hlsl`): directional
+    anisotropic upscaling (AMD FSR 1 EASU-style 12-tap elliptic Lanczos with strict
+    anti-ringing for smooth 2:1 isometric edges), FSR 1 RCAS sharpening, 2.5D relief &
+    micro-AO lighting, linear-space bloom with soft highlight roll-off, subtle steampunk
+    color grading (shadow-preserving contrast, smart vibrance, cool-shadow/warm-highlight
+    split-tone), gentle viewport vignette, and triangular-PDF dithering to eliminate 8-bit
+    banding. The interface layer stays untouched.
 - HD interface (`UiHD = on` in `remaster.ini`, `-uihd:on|off`): interface windows are drawn
   into buffers twice their size. Art blitted plainly into them is taken from
   `hd\<art path>_f<frame>.bmp` when present (32-bit with alpha, exactly 2x), otherwise the

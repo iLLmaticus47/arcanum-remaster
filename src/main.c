@@ -340,6 +340,13 @@ int main(int argc, char** argv)
                 init_info.vignette = strncmp(arg + 10, "off", 3) == 0 ? 0.0f : SDL_clamp((float)atof(arg + 10), 0.0f, 1.0f);
             }
         }
+        init_info.relief = remaster_config->relief;
+        {
+            const char* arg = strstr(lpCmdLine, "-relief:");
+            if (arg != NULL) {
+                init_info.relief = strncmp(arg + 8, "off", 3) == 0 ? 0.0f : SDL_clamp((float)atof(arg + 8), 0.0f, 1.0f);
+            }
+        }
 
         // REMASTER: HD interface buffers (remaster.ini `UiHD`, `-uihd:on|off`).
         init_info.ui_hd = remaster_config->ui_hd;

@@ -20,6 +20,7 @@
 #include "shaders/upscale.frag.dxil.h"
 #include "shaders/bloom_extract.frag.dxil.h"
 #include "shaders/bloom_blur.frag.dxil.h"
+#include "shaders/world_normal.frag.dxil.h"
 #include "shaders/world_post.frag.dxil.h"
 #endif
 
@@ -65,21 +66,25 @@ typedef struct TigVideoState {
     float bloom;
     float atmosphere;
     float vignette;
+    float relief;
     SDL_GPUShader* upscale_shader;
     SDL_GPURenderState* upscale_world_state;
     SDL_GPURenderState* upscale_ui_state;
     SDL_GPUShader* bloom_extract_shader;
     SDL_GPUShader* bloom_blur_shader;
+    SDL_GPUShader* world_normal_shader;
     SDL_GPUShader* world_post_shader;
     SDL_GPUSampler* linear_clamp_sampler;
     SDL_GPURenderState* bloom_extract_state;
     SDL_GPURenderState* bloom_blur_state;
+    SDL_GPURenderState* world_normal_state;
     SDL_GPURenderState* world_post_state;
     SDL_Texture* bloom_half;
     SDL_Texture* bloom_q1;
     SDL_Texture* bloom_q2;
     SDL_Texture* bloom_e1;
     SDL_Texture* bloom_e2;
+    SDL_Texture* world_normal_tex;
     int bloom_hw;
     int bloom_hh;
     int bloom_qw;
@@ -101,6 +106,7 @@ static void tig_video_window_destroy(void);
 static bool tig_video_upscale_init(SDL_Renderer* renderer, SDL_Texture* ui_texture, SDL_Texture* world_texture, TigInitInfo* init_info);
 static void tig_video_upscale_exit(void);
 static void tig_video_world_bloom_render(float time_sec);
+static void tig_video_world_normal_render(void);
 static void tig_video_world_post_update_uniforms(float time_sec);
 static bool sub_524830(void);
 static int tig_video_screenshot_make_internal(int key);
@@ -443,8 +449,13 @@ int tig_video_flip(void)
             tig_video_state.world_texture,
             tig_video_state.world_buffer->surface);
 
-        if (tig_video_state.world_post_state != NULL && tig_video_state.bloom > 0.0f) {
-            tig_video_world_bloom_render(time_sec);
+        if (tig_video_state.world_post_state != NULL) {
+            if (tig_video_state.relief > 0.0f) {
+                tig_video_world_normal_render();
+            }
+            if (tig_video_state.bloom > 0.0f) {
+                tig_video_world_bloom_render(time_sec);
+            }
         }
     }
 
@@ -1770,10 +1781,17 @@ typedef struct TigVideoBloomBlurUniforms {
     float direction[4];
 } TigVideoBloomBlurUniforms;
 
+typedef struct TigVideoWorldNormalUniforms {
+    float source_size[4];
+} TigVideoWorldNormalUniforms;
+
 typedef struct TigVideoWorldPostUniforms {
     float source_size[4];
     float params[4];
+    float params2[4];
     float ambient[4];
+    float light_pos[TIG_VIDEO_MAX_WORLD_LIGHTS][4];
+    float light_col[TIG_VIDEO_MAX_WORLD_LIGHTS][4];
 } TigVideoWorldPostUniforms;
 
 static SDL_Texture* tig_video_bloom_target_create(SDL_Renderer* renderer, int w, int h)
@@ -1833,18 +1851,23 @@ static void tig_video_world_post_init(SDL_Renderer* renderer, SDL_GPUDevice* dev
     SDL_GPURenderStateCreateInfo rinfo;
     SDL_GPUTexture* q2_gpu;
     SDL_GPUTexture* e2_gpu;
-    SDL_GPUTextureSamplerBinding bindings[2];
+    SDL_GPUTexture* norm_gpu;
+    SDL_GPUTextureSamplerBinding bindings[3];
 
     tig_video_state.sharpen = init_info->sharpen;
     tig_video_state.bloom = init_info->bloom;
     tig_video_state.atmosphere = init_info->atmosphere;
     tig_video_state.vignette = init_info->vignette;
+    tig_video_state.relief = init_info->relief;
     tig_video_state.outdoor_color[0] = 1.0f;
     tig_video_state.outdoor_color[1] = 1.0f;
     tig_video_state.outdoor_color[2] = 1.0f;
 
     // Only allocate the multi-pass post pipeline when at least one world effect is enabled.
-    if (init_info->bloom <= 0.0f && init_info->atmosphere <= 0.0f && init_info->vignette <= 0.0f) {
+    if (init_info->bloom <= 0.0f
+        && init_info->atmosphere <= 0.0f
+        && init_info->vignette <= 0.0f
+        && init_info->relief <= 0.0f) {
         return;
     }
 
@@ -1860,20 +1883,34 @@ static void tig_video_world_post_init(SDL_Renderer* renderer, SDL_GPUDevice* dev
     tig_video_state.bloom_q2 = tig_video_bloom_target_create(renderer, tig_video_state.bloom_qw, tig_video_state.bloom_qh);
     tig_video_state.bloom_e1 = tig_video_bloom_target_create(renderer, tig_video_state.bloom_ew, tig_video_state.bloom_eh);
     tig_video_state.bloom_e2 = tig_video_bloom_target_create(renderer, tig_video_state.bloom_ew, tig_video_state.bloom_eh);
+    tig_video_state.world_normal_tex = SDL_CreateTexture(renderer,
+        SDL_PIXELFORMAT_RGBA32,
+        SDL_TEXTUREACCESS_TARGET,
+        init_info->world_width,
+        init_info->world_height);
+    if (tig_video_state.world_normal_tex != NULL) {
+        SDL_SetTextureScaleMode(tig_video_state.world_normal_tex, SDL_SCALEMODE_LINEAR);
+        SDL_SetTextureBlendMode(tig_video_state.world_normal_tex, SDL_BLENDMODE_NONE);
+    }
+
     if (tig_video_state.bloom_half == NULL
         || tig_video_state.bloom_q1 == NULL
         || tig_video_state.bloom_q2 == NULL
         || tig_video_state.bloom_e1 == NULL
-        || tig_video_state.bloom_e2 == NULL) {
-        tig_debug_printf("TIG Video: bloom targets unavailable (%s)\n", SDL_GetError());
+        || tig_video_state.bloom_e2 == NULL
+        || tig_video_state.world_normal_tex == NULL) {
+        tig_debug_printf("TIG Video: post-processing targets unavailable (%s)\n", SDL_GetError());
         return;
     }
 
-    // Clear bloom outputs once so they are valid even if Bloom = 0 while Atmosphere > 0.
+    // Clear outputs once so they are valid even when individual effects are disabled.
     SDL_SetRenderDrawColor(renderer, 0, 0, 0, 255);
     SDL_SetRenderTarget(renderer, tig_video_state.bloom_q2);
     SDL_RenderClear(renderer);
     SDL_SetRenderTarget(renderer, tig_video_state.bloom_e2);
+    SDL_RenderClear(renderer);
+    SDL_SetRenderDrawColor(renderer, 128, 128, 255, 0);
+    SDL_SetRenderTarget(renderer, tig_video_state.world_normal_tex);
     SDL_RenderClear(renderer);
     SDL_SetRenderTarget(renderer, NULL);
 
@@ -1906,14 +1943,21 @@ static void tig_video_world_post_init(SDL_Renderer* renderer, SDL_GPUDevice* dev
     sinfo.num_uniform_buffers = 1;
     tig_video_state.bloom_blur_shader = SDL_CreateGPUShader(device, &sinfo);
 
+    sinfo.code = world_normal_frag_dxil;
+    sinfo.code_size = world_normal_frag_dxil_len;
+    sinfo.num_samplers = 1;
+    sinfo.num_uniform_buffers = 1;
+    tig_video_state.world_normal_shader = SDL_CreateGPUShader(device, &sinfo);
+
     sinfo.code = world_post_frag_dxil;
     sinfo.code_size = world_post_frag_dxil_len;
-    sinfo.num_samplers = 3;
+    sinfo.num_samplers = 4;
     sinfo.num_uniform_buffers = 1;
     tig_video_state.world_post_shader = SDL_CreateGPUShader(device, &sinfo);
 
     if (tig_video_state.bloom_extract_shader == NULL
         || tig_video_state.bloom_blur_shader == NULL
+        || tig_video_state.world_normal_shader == NULL
         || tig_video_state.world_post_shader == NULL) {
         tig_debug_printf("TIG Video: world post shaders unavailable (%s)\n", SDL_GetError());
         return;
@@ -1927,6 +1971,10 @@ static void tig_video_world_post_init(SDL_Renderer* renderer, SDL_GPUDevice* dev
     rinfo.fragment_shader = tig_video_state.bloom_blur_shader;
     tig_video_state.bloom_blur_state = SDL_CreateGPURenderState(renderer, &rinfo);
 
+    SDL_zero(rinfo);
+    rinfo.fragment_shader = tig_video_state.world_normal_shader;
+    tig_video_state.world_normal_state = SDL_CreateGPURenderState(renderer, &rinfo);
+
     q2_gpu = (SDL_GPUTexture*)SDL_GetPointerProperty(
         SDL_GetTextureProperties(tig_video_state.bloom_q2),
         SDL_PROP_TEXTURE_GPU_TEXTURE_POINTER,
@@ -1935,8 +1983,12 @@ static void tig_video_world_post_init(SDL_Renderer* renderer, SDL_GPUDevice* dev
         SDL_GetTextureProperties(tig_video_state.bloom_e2),
         SDL_PROP_TEXTURE_GPU_TEXTURE_POINTER,
         NULL);
-    if (q2_gpu == NULL || e2_gpu == NULL) {
-        tig_debug_printf("TIG Video: bloom GPU texture handles unavailable\n");
+    norm_gpu = (SDL_GPUTexture*)SDL_GetPointerProperty(
+        SDL_GetTextureProperties(tig_video_state.world_normal_tex),
+        SDL_PROP_TEXTURE_GPU_TEXTURE_POINTER,
+        NULL);
+    if (q2_gpu == NULL || e2_gpu == NULL || norm_gpu == NULL) {
+        tig_debug_printf("TIG Video: post GPU texture handles unavailable\n");
         return;
     }
 
@@ -1945,15 +1997,18 @@ static void tig_video_world_post_init(SDL_Renderer* renderer, SDL_GPUDevice* dev
     bindings[0].sampler = tig_video_state.linear_clamp_sampler;
     bindings[1].texture = e2_gpu;
     bindings[1].sampler = tig_video_state.linear_clamp_sampler;
+    bindings[2].texture = norm_gpu;
+    bindings[2].sampler = tig_video_state.linear_clamp_sampler;
 
     SDL_zero(rinfo);
     rinfo.fragment_shader = tig_video_state.world_post_shader;
-    rinfo.num_sampler_bindings = 2;
+    rinfo.num_sampler_bindings = 3;
     rinfo.sampler_bindings = bindings;
     tig_video_state.world_post_state = SDL_CreateGPURenderState(renderer, &rinfo);
 
     if (tig_video_state.bloom_extract_state == NULL
         || tig_video_state.bloom_blur_state == NULL
+        || tig_video_state.world_normal_state == NULL
         || tig_video_state.world_post_state == NULL) {
         tig_debug_printf("TIG Video: world post states unavailable (%s)\n", SDL_GetError());
         if (tig_video_state.world_post_state != NULL) {
@@ -1963,10 +2018,11 @@ static void tig_video_world_post_init(SDL_Renderer* renderer, SDL_GPUDevice* dev
         return;
     }
 
-    tig_debug_printf("TIG Video: world post-processing enabled (bloom=%.2f, atmosphere=%.2f, vignette=%.2f)\n",
+    tig_debug_printf("TIG Video: world post-processing enabled (bloom=%.2f, atmosphere=%.2f, vignette=%.2f, relief=%.2f)\n",
         tig_video_state.bloom,
         tig_video_state.atmosphere,
-        tig_video_state.vignette);
+        tig_video_state.vignette,
+        tig_video_state.relief);
 #else
     (void)renderer;
     (void)device;
@@ -2057,9 +2113,31 @@ static void tig_video_world_bloom_render(float time_sec)
     SDL_SetRenderTarget(renderer, NULL);
 }
 
+static void tig_video_world_normal_render(void)
+{
+    SDL_Renderer* renderer = tig_video_state.renderer;
+    TigVideoWorldNormalUniforms u;
+
+    SDL_zero(u);
+    u.source_size[0] = (float)tig_video_state.world_width;
+    u.source_size[1] = (float)tig_video_state.world_height;
+    u.source_size[2] = 1.0f / (float)tig_video_state.world_width;
+    u.source_size[3] = 1.0f / (float)tig_video_state.world_height;
+
+    SDL_SetTextureScaleMode(tig_video_state.world_texture, SDL_SCALEMODE_NEAREST);
+    SDL_SetGPURenderStateFragmentUniforms(tig_video_state.world_normal_state, 0, &u, sizeof(u));
+    SDL_SetRenderTarget(renderer, tig_video_state.world_normal_tex);
+    SDL_SetGPURenderState(renderer, tig_video_state.world_normal_state);
+    SDL_RenderTexture(renderer, tig_video_state.world_texture, NULL, NULL);
+    SDL_SetGPURenderState(renderer, NULL);
+    SDL_SetRenderTarget(renderer, NULL);
+}
+
 static void tig_video_world_post_update_uniforms(float time_sec)
 {
     TigVideoWorldPostUniforms u;
+    int i;
+    int count = SDL_min(tig_video_state.world_light_count, TIG_VIDEO_MAX_WORLD_LIGHTS);
 
     SDL_zero(u);
     u.source_size[0] = (float)tig_video_state.world_width;
@@ -2070,10 +2148,25 @@ static void tig_video_world_post_update_uniforms(float time_sec)
     u.params[1] = tig_video_state.bloom;
     u.params[2] = tig_video_state.atmosphere;
     u.params[3] = tig_video_state.vignette;
+    u.params2[0] = tig_video_state.relief;
+    u.params2[1] = (float)count;
+    u.params2[2] = (float)tig_video_state.world_width / (float)SDL_max(1, tig_video_state.world_height);
+    u.params2[3] = time_sec;
     u.ambient[0] = tig_video_state.outdoor_color[0];
     u.ambient[1] = tig_video_state.outdoor_color[1];
     u.ambient[2] = tig_video_state.outdoor_color[2];
-    u.ambient[3] = time_sec;
+    u.ambient[3] = 0.0f;
+
+    for (i = 0; i < count; i++) {
+        u.light_pos[i][0] = tig_video_state.world_lights[i].x;
+        u.light_pos[i][1] = tig_video_state.world_lights[i].y;
+        u.light_pos[i][2] = tig_video_state.world_lights[i].rx;
+        u.light_pos[i][3] = tig_video_state.world_lights[i].ry;
+        u.light_col[i][0] = tig_video_state.world_lights[i].r;
+        u.light_col[i][1] = tig_video_state.world_lights[i].g;
+        u.light_col[i][2] = tig_video_state.world_lights[i].b;
+        u.light_col[i][3] = tig_video_state.world_lights[i].flicker;
+    }
 
     SDL_SetGPURenderStateFragmentUniforms(tig_video_state.world_post_state, 0, &u, sizeof(u));
 }
@@ -2153,6 +2246,10 @@ void tig_video_upscale_exit(void)
         SDL_DestroyGPURenderState(tig_video_state.world_post_state);
         tig_video_state.world_post_state = NULL;
     }
+    if (tig_video_state.world_normal_state != NULL) {
+        SDL_DestroyGPURenderState(tig_video_state.world_normal_state);
+        tig_video_state.world_normal_state = NULL;
+    }
     if (tig_video_state.bloom_blur_state != NULL) {
         SDL_DestroyGPURenderState(tig_video_state.bloom_blur_state);
         tig_video_state.bloom_blur_state = NULL;
@@ -2162,6 +2259,10 @@ void tig_video_upscale_exit(void)
         tig_video_state.bloom_extract_state = NULL;
     }
 
+    if (tig_video_state.world_normal_tex != NULL) {
+        SDL_DestroyTexture(tig_video_state.world_normal_tex);
+        tig_video_state.world_normal_tex = NULL;
+    }
     if (tig_video_state.bloom_e2 != NULL) {
         SDL_DestroyTexture(tig_video_state.bloom_e2);
         tig_video_state.bloom_e2 = NULL;
@@ -2191,6 +2292,10 @@ void tig_video_upscale_exit(void)
         if (tig_video_state.world_post_shader != NULL) {
             SDL_ReleaseGPUShader(device, tig_video_state.world_post_shader);
             tig_video_state.world_post_shader = NULL;
+        }
+        if (tig_video_state.world_normal_shader != NULL) {
+            SDL_ReleaseGPUShader(device, tig_video_state.world_normal_shader);
+            tig_video_state.world_normal_shader = NULL;
         }
         if (tig_video_state.bloom_blur_shader != NULL) {
             SDL_ReleaseGPUShader(device, tig_video_state.bloom_blur_shader);

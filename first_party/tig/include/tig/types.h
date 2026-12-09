@@ -159,6 +159,7 @@ typedef struct TigInitInfo {
     float bloom;
     float atmosphere;
     float vignette;
+    float relief;
 } TigInitInfo;
 
 #ifdef __cplusplus

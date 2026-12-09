@@ -33,6 +33,7 @@ typedef struct RemasterConfig {
     float bloom;
     float atmosphere;
     float vignette;
+    float relief;
 } RemasterConfig;
 
 void remaster_config_load(void);
