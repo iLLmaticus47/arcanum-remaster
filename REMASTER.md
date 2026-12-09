@@ -209,6 +209,58 @@ source (32-bit).
 - `Get-ArcanumDatEntries.ps1` lists or extracts files from `.dat` archives.
 - `ConvertFrom-ArcanumArt.ps1` renders a frame of an `.ART` file to PNG.
 
+## Vormantown integration (work in progress)
+
+Goal: bring the Vormantown multiplayer module into the single-player campaign as an optional
+side area, reached by ship from the Tarant docks, with saves staying compatible both ways. The
+module's map, scripts and dialogues are converted to Arcanum numbering by two tools. Nothing
+from the game data is in this repository: the tools read the user's own `Vormantown.dat`.
+
+Renumbering (only what would collide with Arcanum; everything else keeps its number):
+
+| What | Vormantown | Arcanum mod | Where |
+| --- | --- | --- | --- |
+| Map | 5001 `multiplayer-map` | 5081 `vormantown` | `maplist.mes`, script teleports |
+| Quests | 1000-1005 | 1900-1905 | `gamequest.mes`, quest logs, dialogue `qu`/`qa`/`qb`, script quest checks |
+| Names and descriptions | 30000-30039 | 31800-31839 | `gamedesc.mes`, objects |
+| Keys | 2-3 | 69-70 | `gamekey.mes`, objects |
+| Book text | 1000-1021 | 1700-1721 | `gamebook.mes`, objects |
+| Town maps | 1-11 | 145-155 | `townmap.mes`, sectors |
+
+Kept: scripts and dialogues 1-46 (Arcanum's start at 1000), global flags 1-12, PC flags
+10-39, factions 19-21 ("Monsters Set" in both), sound and light schemes (same lists). The
+map has no monster generators, tile scripts or sector scripts. Scripts 997-999 (multiplayer
+end slides, death and credits) are left out. Quests 2 and 3, tested by a few Vormantown
+lines, are no quests at all (Arcanum's are 1000-1999), so those tests keep their original
+result.
+
+- `-vtdump:<map dir>` with `-mod:<module>` last on the command line
+  (`src/game/remaster_vtdump.c`): reads every object (`*.mob`) and sector (`*.sec`) of a map
+  in editor form with the engine's own readers and writes `vtdump.tsv` and
+  `vtdump_sectors.tsv`: descriptions, keys, scripts, written text, generators, factions,
+  teleports, townmap, sounds. A `*` marks a value the object sets itself (differs from its
+  prototype). The script array is sparse (indexed by attachment point), so it is read by
+  index, not by length.
+- `-vtconvert:<src map dir>:<dst map dir>` with `-mod:<module>` last: the same reading, the
+  object and sector numbers above moved, written to `.\vtconvert\maps\<dst map dir>`.
+  Objects are written back with `obj_write` in the id form they were read in; the part of a
+  sector file before its objects is copied byte for byte (only the townmap number is
+  patched). Only values an object sets itself are moved, since a value inherited from an
+  Arcanum prototype already means the same thing in Arcanum. Checked by dumping the
+  converted map again: identical to the original dump with the renumbering applied (15,333
+  objects, 78 sectors). The game packs loose `.mob` files into its mobile file the first
+  time it opens the map (`map.c`), so the converted folder can be shipped as is.
+- `remaster/tools/vormantown/Convert-VormantownData.ps1 -GameDir <game> -OutDir <dir>`:
+  scripts (teleports to 5001, quest checks), dialogues (`qu`, `qa`, `qb` in the condition
+  and action fields only) and message files (Arcanum's file with the Vormantown entries
+  appended, so it fails if a target number is taken). Town map images unpack to about 7 GB
+  of bitmaps, so they are written only with `-IncludeTownmaps`; the finished mod will keep
+  them compressed in its archive.
+
+Still to do: the ship captain at the Tarant docks and the way back, a single-player ending for
+script 46 (it ends the game in multiplayer), Priscilla Penn hired in town, enemies scaled to
+the character's level, packing as an archive, and a full playthrough with the save test.
+
 ## Save compatibility test
 
 `remaster/tools/Test-SaveRoundtrip.ps1` runs every save in the game folder through the engine

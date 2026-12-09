@@ -26,6 +26,7 @@
 #include "ui/wasd_move.h"
 #include "game/rarity.h"
 #include "game/remaster_config.h"
+#include "game/remaster_vtdump.h"
 #include "game/item.h"
 #include "game/level.h"
 #include "game/light_scheme.h"
@@ -473,6 +474,39 @@ int main(int argc, char** argv)
             ok = mainmenu_ui_roundtrip_save(roundtrip_arg + 9, dst_slot);
         } else {
             tig_debug_printf("roundtrip: bad argument, expected -roundtrip:<dst slot>:<gsi name>\n");
+        }
+
+        gameuilib_mod_unload();
+        gamelib_mod_unload();
+        gameuilib_exit();
+        gamelib_exit();
+        tig_exit();
+
+        return ok ? EXIT_SUCCESS : EXIT_FAILURE;
+    }
+
+    // REMASTER: `-vtdump:<map dir>` (developer switch, use with `-mod:`)
+    // dumps the map's objects and sectors to vtdump*.tsv and exits. Used to
+    // plan the Vormantown integration mod.
+    // `-vtconvert:<src map dir>:<dst map dir>` writes the renumbered map to
+    // .\vtconvert\maps\<dst map dir> (see remaster_vtdump.c).
+    pch = strstr(lpCmdLine, "-vtdump:");
+    if (pch == NULL) {
+        pch = strstr(lpCmdLine, "-vtconvert:");
+    }
+    if (pch != NULL) {
+        char map_dir[TIG_MAX_PATH];
+        char dst_dir[TIG_MAX_PATH];
+        bool ok;
+
+        if (pch[3] == 'd') {
+            sscanf(pch + 8, "%259s", map_dir);
+            ok = remaster_vtdump(map_dir);
+        } else if (sscanf(pch + 11, "%259[^:]:%259s", map_dir, dst_dir) == 2) {
+            ok = remaster_vtconvert(map_dir, dst_dir);
+        } else {
+            tig_debug_printf("vtconvert: expected -vtconvert:<src map dir>:<dst map dir>\n");
+            ok = false;
         }
 
         gameuilib_mod_unload();

@@ -1,0 +1,639 @@
+// REMASTER: Developer tool for the Vormantown integration mod.
+//
+// `-vtdump:<map dir>` (run with `-mod:<module>`) reads every object of a map
+// in editor form (`maps\<dir>\*.mob` and the objects stored in `*.sec`) with
+// the engine's own readers and writes `vtdump.tsv` (objects) and
+// `vtdump_sectors.tsv` (sector scripts, townmap, sounds) in the game folder.
+// It lists every number that may need renumbering when the map is moved into
+// another module: descriptions, keys, scripts, written text, generators,
+// factions and teleports. A trailing `*` marks a value the object overrides
+// (differs from its prototype).
+
+#include "game/remaster_vtdump.h"
+
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+
+#include <SDL3/SDL_filesystem.h>
+#include <tig/tig.h>
+
+#include "game/location.h"
+#include "game/obj.h"
+#include "game/obj_file.h"
+#include "game/obj_id.h"
+#include "game/proto.h"
+#include "game/script.h"
+#include "game/sector.h"
+
+typedef struct VtDumpObject {
+    int64_t obj;
+    char src[32];
+} VtDumpObject;
+
+static VtDumpObject* vtdump_objects;
+static int vtdump_objects_count;
+static int vtdump_objects_capacity;
+
+static void vtdump_add(int64_t obj, const char* src)
+{
+    if (vtdump_objects_count == vtdump_objects_capacity) {
+        vtdump_objects_capacity = vtdump_objects_capacity != 0 ? vtdump_objects_capacity * 2 : 1024;
+        vtdump_objects = (VtDumpObject*)realloc(vtdump_objects, sizeof(*vtdump_objects) * vtdump_objects_capacity);
+    }
+
+    vtdump_objects[vtdump_objects_count].obj = obj;
+    snprintf(vtdump_objects[vtdump_objects_count].src, sizeof(vtdump_objects[0].src), "%s", src);
+    vtdump_objects_count++;
+}
+
+static void vtdump_int(FILE* out, int64_t obj, int64_t proto, const char* name, int fld)
+{
+    int value = obj_field_int32_get(obj, fld);
+    bool overridden = proto != OBJ_HANDLE_NULL && obj_field_int32_get(proto, fld) != value;
+
+    if (value != 0 || overridden) {
+        fprintf(out, "\t%s=%d%s", name, value, overridden ? "*" : "");
+    }
+}
+
+static void vtdump_object(FILE* out, VtDumpObject* entry)
+{
+    int64_t obj = entry->obj;
+    int64_t proto;
+    int type;
+    int64_t loc;
+    char oid_str[OID_STR_LEN];
+    int cnt;
+    int idx;
+
+    type = obj_field_int32_get(obj, OBJ_F_TYPE);
+    proto = obj_field_handle_get(obj, OBJ_F_PROTOTYPE_HANDLE);
+    loc = obj_field_int64_get(obj, OBJ_F_LOCATION);
+    objid_id_to_str(oid_str, obj_get_id(obj));
+
+    fprintf(out, "%s\t%s\t%d\t%d\t%d\t%d",
+        entry->src,
+        oid_str,
+        proto != OBJ_HANDLE_NULL ? sub_49B290(obj) : -1,
+        type,
+        (int)LOCATION_GET_X(loc),
+        (int)LOCATION_GET_Y(loc));
+
+    vtdump_int(out, obj, proto, "name", OBJ_F_NAME);
+    vtdump_int(out, obj, proto, "desc", OBJ_F_DESCRIPTION);
+
+    // The script array is sparse (indexed by attachment point), so its
+    // length is the number of stored entries, not the highest index.
+    cnt = obj_arrayfield_length_get(obj, OBJ_F_SCRIPTS_IDX);
+    for (idx = 0; cnt > 0 && idx <= SAP_CRITICAL_MISS; idx++) {
+        Script scr;
+
+        obj_arrayfield_script_get(obj, OBJ_F_SCRIPTS_IDX, idx, &scr);
+        if (scr.num != 0) {
+            fprintf(out, "\tscr%d=%d", idx, scr.num);
+        }
+    }
+
+    switch (type) {
+    case OBJ_TYPE_PORTAL:
+        vtdump_int(out, obj, proto, "portal_key", OBJ_F_PORTAL_KEY_ID);
+        break;
+    case OBJ_TYPE_CONTAINER:
+        vtdump_int(out, obj, proto, "container_key", OBJ_F_CONTAINER_KEY_ID);
+        break;
+    case OBJ_TYPE_KEY:
+        vtdump_int(out, obj, proto, "key", OBJ_F_KEY_KEY_ID);
+        break;
+    case OBJ_TYPE_WRITTEN:
+        vtdump_int(out, obj, proto, "written_subtype", OBJ_F_WRITTEN_SUBTYPE);
+        vtdump_int(out, obj, proto, "written_start", OBJ_F_WRITTEN_TEXT_START_LINE);
+        vtdump_int(out, obj, proto, "written_end", OBJ_F_WRITTEN_TEXT_END_LINE);
+        break;
+    }
+
+    if (obj_type_is_item(type)) {
+        int64_t parent = obj_field_handle_get(obj, OBJ_F_ITEM_PARENT);
+
+        vtdump_int(out, obj, proto, "desc_unknown", OBJ_F_ITEM_DESCRIPTION_UNKNOWN);
+        vtdump_int(out, obj, proto, "desc_effects", OBJ_F_ITEM_DESCRIPTION_EFFECTS);
+        if (parent != OBJ_HANDLE_NULL) {
+            objid_id_to_str(oid_str, obj_get_id(parent));
+            fprintf(out, "\tparent=%s", oid_str);
+        }
+    }
+
+    if (obj_type_is_critter(type)) {
+        int64_t dest = obj_field_int64_get(obj, OBJ_F_CRITTER_TELEPORT_DEST);
+
+        vtdump_int(out, obj, proto, "desc_unknown", OBJ_F_CRITTER_DESCRIPTION_UNKNOWN);
+        vtdump_int(out, obj, proto, "teleport_map", OBJ_F_CRITTER_TELEPORT_MAP);
+        if (dest != 0) {
+            fprintf(out, "\tteleport_dest=%d,%d", (int)LOCATION_GET_X(dest), (int)LOCATION_GET_Y(dest));
+        }
+    }
+
+    if (type == OBJ_TYPE_NPC) {
+        unsigned int gen = (unsigned int)obj_field_int32_get(obj, OBJ_F_NPC_GENERATOR_DATA);
+
+        vtdump_int(out, obj, proto, "faction", OBJ_F_NPC_FACTION);
+        vtdump_int(out, obj, proto, "origin", OBJ_F_NPC_ORIGIN);
+        if (gen != 0) {
+            fprintf(out, "\tgen_id=%u\tgen_flags=%u\tgen_max_conc=%u\tgen_max_total=%u",
+                (gen >> 19) & 0xFF,
+                (gen >> 27) & 0x1F,
+                (gen >> 14) & 0x1F,
+                (gen >> 7) & 0x7F);
+        }
+    }
+
+    fputc('\n', out);
+}
+
+// Where the parts of a sector file that the converter rewrites are.
+typedef struct VtSectorInfo {
+    int townmap_pos; // -1 if the file has no townmap field
+    int townmap;
+    int objects_pos;
+    int objects_first; // index into vtdump_objects
+    int objects_count;
+} VtSectorInfo;
+
+static bool vtdump_sector(FILE* out, const char* path, int64_t sector_id, VtSectorInfo* info)
+{
+    Sector* sector;
+    TigFile* stream;
+    int placeholder;
+    int cnt;
+    int idx;
+    int64_t obj;
+    char src[32];
+    bool ok = false;
+
+    sector = (Sector*)calloc(1, sizeof(*sector));
+    sector_light_list_init(&(sector->lights));
+    {
+        tig_art_id_t blank_tile = TIG_ART_ID_INVALID;
+        sector_tile_list_init(&(sector->tiles), &blank_tile);
+    }
+    sector_roof_list_init(&(sector->roofs));
+    tile_script_list_init(&(sector->tile_scripts));
+    sector_script_list_init(&(sector->sector_scripts));
+    sector_sound_list_init(&(sector->sounds));
+    sector_block_list_init(&(sector->blocks));
+
+    info->townmap_pos = -1;
+    info->townmap = 0;
+    info->objects_pos = 0;
+    info->objects_first = vtdump_objects_count;
+    info->objects_count = 0;
+
+    stream = tig_file_fopen(path, "rb");
+    if (stream == NULL) {
+        tig_debug_printf("vtdump: cannot open %s\n", path);
+        free(sector);
+        return false;
+    }
+
+    do {
+        if (!sector_light_list_load(&(sector->lights), stream, -1)
+            || !sector_tile_list_load(&(sector->tiles), stream)
+            || !sector_roof_list_load(&(sector->roofs), stream)) {
+            break;
+        }
+
+        if (tig_file_fread(&placeholder, sizeof(placeholder), 1, stream) != 1
+            || placeholder < 0xAA0000 || placeholder > 0xAA0004) {
+            break;
+        }
+
+        if (placeholder != 0xAA0000) {
+            if (!tile_script_list_load(&(sector->tile_scripts), stream)) {
+                break;
+            }
+
+            if (placeholder >= 0xAA0002
+                && !sector_script_list_load(&(sector->sector_scripts), stream)) {
+                break;
+            }
+
+            if (placeholder >= 0xAA0003) {
+                info->townmap_pos = tig_file_ftell(stream);
+                if (tig_file_fread(&(sector->townmap_info), sizeof(sector->townmap_info), 1, stream) != 1
+                    || tig_file_fread(&(sector->aptitude_adj), sizeof(sector->aptitude_adj), 1, stream) != 1
+                    || tig_file_fread(&(sector->light_scheme), sizeof(sector->light_scheme), 1, stream) != 1
+                    || !sector_sound_list_load(&(sector->sounds), stream)) {
+                    break;
+                }
+            }
+
+            if (placeholder >= 0xAA0004
+                && !sector_block_list_load(&(sector->blocks), stream)) {
+                break;
+            }
+        }
+
+        info->townmap = sector->townmap_info;
+
+        if (out != NULL) fprintf(out, "%lld\t%d\t%d\tplaceholder=%X\ttownmap=%d\taptitude=%d\tlight_scheme=%d\tmusic=%d\tambient=%d\tsector_script=%d",
+            (long long)sector_id,
+            (int)SECTOR_X(sector_id),
+            (int)SECTOR_Y(sector_id),
+            placeholder,
+            sector->townmap_info,
+            sector->aptitude_adj,
+            sector->light_scheme,
+            sector->sounds.music_scheme_idx,
+            sector->sounds.ambient_scheme_idx,
+            sector->sector_scripts.scr.num);
+
+        if (out != NULL) {
+            TileScriptListNode* node = sector->tile_scripts.head;
+            while (node != NULL) {
+                if (node->scr.num != 0) {
+                    fprintf(out, "\ttile%u=%d", node->id, node->scr.num);
+                }
+                node = node->next;
+            }
+        }
+
+        // Object block: objects, then the count (also stored at the end).
+        {
+            int pos = tig_file_ftell(stream);
+            info->objects_pos = pos;
+            if (tig_file_fseek(stream, -(int)sizeof(int), SEEK_END) != 0
+                || tig_file_fread(&cnt, sizeof(cnt), 1, stream) != 1
+                || tig_file_fseek(stream, pos, SEEK_SET) != 0) {
+                break;
+            }
+        }
+
+        if (out != NULL) fprintf(out, "\tobjects=%d\n", cnt);
+        info->objects_count = cnt;
+
+        snprintf(src, sizeof(src), "sec:%lld", (long long)sector_id);
+        for (idx = 0; idx < cnt; idx++) {
+            if (!obj_read(stream, &obj)) {
+                break;
+            }
+            vtdump_add(obj, src);
+        }
+
+        ok = idx == cnt;
+    } while (0);
+
+    if (!ok) {
+        tig_debug_printf("vtdump: error reading sector %s\n", path);
+    }
+
+    tig_file_fclose(stream);
+
+    sector_light_list_exit(&(sector->lights));
+    sector_tile_list_exit(&(sector->tiles));
+    sector_roof_list_exit(&(sector->roofs));
+    tile_script_list_exit(&(sector->tile_scripts));
+    sector_script_list_exit(&(sector->sector_scripts));
+    sector_sound_list_exit(&(sector->sounds));
+    sector_block_list_exit(&(sector->blocks));
+    free(sector);
+
+    return ok;
+}
+
+bool remaster_vtdump(const char* map_dir)
+{
+    char pattern[TIG_MAX_PATH];
+    char path[TIG_MAX_PATH];
+    TigFileList file_list;
+    unsigned int idx;
+    int64_t obj;
+    FILE* out;
+    FILE* sec_out;
+    bool ok = true;
+    int i;
+
+    out = fopen("vtdump.tsv", "w");
+    sec_out = fopen("vtdump_sectors.tsv", "w");
+    if (out == NULL || sec_out == NULL) {
+        if (out != NULL) fclose(out);
+        if (sec_out != NULL) fclose(sec_out);
+        return false;
+    }
+
+    vtdump_objects_count = 0;
+
+    snprintf(pattern, sizeof(pattern), "maps\\%s\\*.mob", map_dir);
+    tig_file_list_create(&file_list, pattern);
+    for (idx = 0; idx < file_list.count; idx++) {
+        snprintf(path, sizeof(path), "maps\\%s\\%s", map_dir, file_list.entries[idx].path);
+        if (objf_solitary_read(&obj, path)) {
+            vtdump_add(obj, "mob");
+        } else {
+            tig_debug_printf("vtdump: cannot read %s\n", path);
+            ok = false;
+        }
+    }
+    tig_file_list_destroy(&file_list);
+    tig_debug_printf("vtdump: %d mobile objects\n", vtdump_objects_count);
+
+    snprintf(pattern, sizeof(pattern), "maps\\%s\\*.sec", map_dir);
+    tig_file_list_create(&file_list, pattern);
+    for (idx = 0; idx < file_list.count; idx++) {
+        snprintf(path, sizeof(path), "maps\\%s\\%s", map_dir, file_list.entries[idx].path);
+        VtSectorInfo info;
+
+        if (!vtdump_sector(sec_out, path, SDL_strtoll(file_list.entries[idx].path, NULL, 10), &info)) {
+            ok = false;
+        }
+    }
+    tig_file_list_destroy(&file_list);
+    tig_debug_printf("vtdump: %d objects in total\n", vtdump_objects_count);
+
+    // Same order as a map load: read everything, then turn ids into handles.
+    for (i = 0; i < vtdump_objects_count; i++) {
+        obj_load_postprocess(vtdump_objects[i].obj);
+    }
+
+    fprintf(out, "src\toid\tproto\ttype\tx\ty\tfields\n");
+    for (i = 0; i < vtdump_objects_count; i++) {
+        vtdump_object(out, &(vtdump_objects[i]));
+    }
+
+    for (i = 0; i < vtdump_objects_count; i++) {
+        obj_deallocate(vtdump_objects[i].obj);
+    }
+
+    free(vtdump_objects);
+    vtdump_objects = NULL;
+    vtdump_objects_count = 0;
+    vtdump_objects_capacity = 0;
+
+    fclose(out);
+    fclose(sec_out);
+
+    tig_debug_printf("vtdump: done (%s)\n", ok ? "ok" : "with errors");
+    return ok;
+}
+
+// -----------------------------------------------------------------------------
+// REMASTER: `-vtconvert:<src map dir>:<dst map dir>` rewrites a module map for
+// use inside the Arcanum campaign. Objects and sectors are read exactly as
+// `-vtdump` does, the numbers that would collide with Arcanum's are moved to
+// free ranges, and the result is written to `.\vtconvert\maps\<dst map dir>`
+// (game folder). Everything else in the files is copied unchanged: objects go
+// back through `obj_write` in the id form they were read in, and the parts of
+// a sector file before its objects are copied byte for byte.
+//
+// Renumbering (Vormantown -> Arcanum), see REMASTER.md:
+//   descriptions 30000-30039 -> 31800-31839 (gamedesc.mes)
+//   keys         2-3         -> 69-70       (gamekey.mes)
+//   book text    1000-1021   -> 1700-1721   (gamebook.mes)
+//   townmaps     1-11        -> 145-155     (townmap.mes)
+// Scripts, dialogs and message files are converted by
+// remaster/tools/vormantown (they are plain data files).
+// -----------------------------------------------------------------------------
+
+typedef struct VtRemap {
+    int first;
+    int last;
+    int delta;
+} VtRemap;
+
+static const VtRemap vtconvert_desc = { 30000, 30039, 1800 };
+static const VtRemap vtconvert_key = { 2, 3, 67 };
+static const VtRemap vtconvert_book = { 1000, 1021, 700 };
+static const VtRemap vtconvert_townmap = { 1, 11, 144 };
+
+static int vtconvert_changes;
+
+static int vtconvert_remap(const VtRemap* remap, int value)
+{
+    if (value >= remap->first && value <= remap->last) {
+        return value + remap->delta;
+    }
+    return value;
+}
+
+// Only values the object sets itself are moved: a value inherited from an
+// Arcanum prototype already means the same thing in Arcanum.
+static void vtconvert_field(int64_t obj, int64_t proto, int fld, const VtRemap* remap)
+{
+    int value = obj_field_int32_get(obj, fld);
+    int new_value;
+
+    if (proto != OBJ_HANDLE_NULL && obj_field_int32_get(proto, fld) == value) {
+        return;
+    }
+
+    new_value = vtconvert_remap(remap, value);
+    if (new_value != value) {
+        obj_field_int32_set(obj, fld, new_value);
+        vtconvert_changes++;
+    }
+}
+
+static void vtconvert_object(int64_t obj)
+{
+    int64_t proto = obj_field_handle_get(obj, OBJ_F_PROTOTYPE_HANDLE);
+    int type = obj_field_int32_get(obj, OBJ_F_TYPE);
+
+    vtconvert_field(obj, proto, OBJ_F_DESCRIPTION, &vtconvert_desc);
+
+    if (obj_type_is_item(type)) {
+        vtconvert_field(obj, proto, OBJ_F_ITEM_DESCRIPTION_UNKNOWN, &vtconvert_desc);
+    }
+
+    if (obj_type_is_critter(type)) {
+        vtconvert_field(obj, proto, OBJ_F_CRITTER_DESCRIPTION_UNKNOWN, &vtconvert_desc);
+    }
+
+    switch (type) {
+    case OBJ_TYPE_PORTAL:
+        vtconvert_field(obj, proto, OBJ_F_PORTAL_KEY_ID, &vtconvert_key);
+        break;
+    case OBJ_TYPE_CONTAINER:
+        vtconvert_field(obj, proto, OBJ_F_CONTAINER_KEY_ID, &vtconvert_key);
+        break;
+    case OBJ_TYPE_KEY:
+        vtconvert_field(obj, proto, OBJ_F_KEY_KEY_ID, &vtconvert_key);
+        break;
+    case OBJ_TYPE_WRITTEN:
+        vtconvert_field(obj, proto, OBJ_F_WRITTEN_TEXT_START_LINE, &vtconvert_book);
+        vtconvert_field(obj, proto, OBJ_F_WRITTEN_TEXT_END_LINE, &vtconvert_book);
+        break;
+    }
+}
+
+static bool vtconvert_copy_file(const char* src, const char* dst)
+{
+    TigFile* in;
+    FILE* out;
+    char buffer[4096];
+    size_t n;
+
+    in = tig_file_fopen(src, "rb");
+    if (in == NULL) {
+        return false;
+    }
+
+    out = fopen(dst, "wb");
+    if (out == NULL) {
+        tig_file_fclose(in);
+        return false;
+    }
+
+    while ((n = tig_file_fread(buffer, 1, sizeof(buffer), in)) > 0) {
+        fwrite(buffer, 1, n, out);
+    }
+
+    fclose(out);
+    tig_file_fclose(in);
+    return true;
+}
+
+static bool vtconvert_sector(const char* src_path, const char* dst_path, VtSectorInfo* info)
+{
+    TigFile* in;
+    TigFile* out;
+    unsigned char* prefix;
+    int idx;
+    bool ok;
+
+    prefix = (unsigned char*)malloc(info->objects_pos);
+    in = tig_file_fopen(src_path, "rb");
+    if (in == NULL) {
+        free(prefix);
+        return false;
+    }
+    ok = tig_file_fread(prefix, 1, info->objects_pos, in) == (size_t)info->objects_pos;
+    tig_file_fclose(in);
+    if (!ok) {
+        free(prefix);
+        return false;
+    }
+
+    if (info->townmap_pos >= 0) {
+        int townmap;
+
+        memcpy(&townmap, prefix + info->townmap_pos, sizeof(townmap));
+        if (vtconvert_remap(&vtconvert_townmap, townmap) != townmap) {
+            townmap = vtconvert_remap(&vtconvert_townmap, townmap);
+            memcpy(prefix + info->townmap_pos, &townmap, sizeof(townmap));
+            vtconvert_changes++;
+        }
+    }
+
+    // A leading "." makes tig open a plain file in the game folder.
+    out = tig_file_fopen(dst_path, "wb");
+    if (out == NULL) {
+        free(prefix);
+        return false;
+    }
+
+    ok = tig_file_fwrite(prefix, 1, info->objects_pos, out) == (size_t)info->objects_pos;
+    free(prefix);
+
+    for (idx = 0; ok && idx < info->objects_count; idx++) {
+        int64_t obj = vtdump_objects[info->objects_first + idx].obj;
+
+        vtconvert_object(obj);
+        ok = obj_write(out, obj);
+    }
+
+    if (ok) {
+        ok = tig_file_fwrite(&(info->objects_count), sizeof(info->objects_count), 1, out) == 1;
+    }
+
+    tig_file_fclose(out);
+    return ok;
+}
+
+bool remaster_vtconvert(const char* src_dir, const char* dst_dir)
+{
+    static const char* map_files[] = { "map.prp", "map.jmp", "terrain.tdf", "startloc.txt", "mapinfo.txt" };
+    char pattern[TIG_MAX_PATH];
+    char path[TIG_MAX_PATH];
+    char dst_path[TIG_MAX_PATH];
+    char out_dir[TIG_MAX_PATH];
+    TigFileList file_list;
+    unsigned int idx;
+    int64_t obj;
+    bool ok = true;
+    int mobs = 0;
+    int sectors = 0;
+    int i;
+
+    snprintf(out_dir, sizeof(out_dir), ".\\vtconvert\\maps\\%s", dst_dir);
+    if (!SDL_CreateDirectory(out_dir)) {
+        tig_debug_printf("vtconvert: cannot create %s\n", out_dir);
+        return false;
+    }
+
+    vtdump_objects_count = 0;
+    vtconvert_changes = 0;
+
+    // Mobile objects: one solitary file per object.
+    snprintf(pattern, sizeof(pattern), "maps\\%s\\*.mob", src_dir);
+    tig_file_list_create(&file_list, pattern);
+    for (idx = 0; idx < file_list.count; idx++) {
+        snprintf(path, sizeof(path), "maps\\%s\\%s", src_dir, file_list.entries[idx].path);
+        if (!objf_solitary_read(&obj, path)) {
+            tig_debug_printf("vtconvert: cannot read %s\n", path);
+            ok = false;
+            continue;
+        }
+
+        vtconvert_object(obj);
+        if (!objf_solitary_write(obj, out_dir, ".mob")) {
+            tig_debug_printf("vtconvert: cannot write object from %s\n", path);
+            ok = false;
+        }
+        obj_deallocate(obj);
+        mobs++;
+    }
+    tig_file_list_destroy(&file_list);
+
+    // Sectors: copy up to the objects, then rewrite the objects.
+    snprintf(pattern, sizeof(pattern), "maps\\%s\\*.sec", src_dir);
+    tig_file_list_create(&file_list, pattern);
+    for (idx = 0; idx < file_list.count; idx++) {
+        VtSectorInfo info;
+
+        snprintf(path, sizeof(path), "maps\\%s\\%s", src_dir, file_list.entries[idx].path);
+        snprintf(dst_path, sizeof(dst_path), "%s\\%s", out_dir, file_list.entries[idx].path);
+
+        if (!vtdump_sector(NULL, path, SDL_strtoll(file_list.entries[idx].path, NULL, 10), &info)
+            || !vtconvert_sector(path, dst_path, &info)) {
+            tig_debug_printf("vtconvert: sector %s failed\n", path);
+            ok = false;
+        }
+
+        for (i = 0; i < info.objects_count; i++) {
+            obj_deallocate(vtdump_objects[info.objects_first + i].obj);
+        }
+        vtdump_objects_count = 0;
+        sectors++;
+    }
+    tig_file_list_destroy(&file_list);
+
+    free(vtdump_objects);
+    vtdump_objects = NULL;
+    vtdump_objects_capacity = 0;
+
+    // The rest of the map folder is copied as is.
+    for (i = 0; i < (int)(sizeof(map_files) / sizeof(map_files[0])); i++) {
+        snprintf(path, sizeof(path), "maps\\%s\\%s", src_dir, map_files[i]);
+        snprintf(dst_path, sizeof(dst_path), "%s\\%s", out_dir, map_files[i]);
+        if (tig_file_exists(path, NULL) && !vtconvert_copy_file(path, dst_path)) {
+            tig_debug_printf("vtconvert: cannot copy %s\n", path);
+            ok = false;
+        }
+    }
+
+    tig_debug_printf("vtconvert: %d objects, %d sectors, %d values changed (%s)\n",
+        mobs,
+        sectors,
+        vtconvert_changes,
+        ok ? "ok" : "with errors");
+    return ok;
+}
