@@ -517,3 +517,33 @@ void dialog_ui_speech_stop(void)
         dialog_ui_speech_handle = TIG_SOUND_HANDLE_INVALID;
     }
 }
+
+// REMASTER: Developer switch `ARCANUM_DEV_TALK_PICK` (see main.c): picks
+// option `option` (0-based) of the local PC's open dialog, as a click on it
+// would, and logs the choice and the reply. Dialog options take only mouse
+// clicks, and clicks posted to the window are ignored.
+bool dialog_ui_dev_pick(int option)
+{
+    DialogUiEntry* entry;
+
+    if (!dialog_ui_is_local_pc_in_dialog()) {
+        tig_debug_printf("dev pick %d: no dialog open\n", option + 1);
+        return false;
+    }
+
+    entry = sub_567420(player_get_local_pc_obj());
+    if (option < 0 || option >= entry->state.num_options) {
+        tig_debug_printf("dev pick %d: only %d options\n", option + 1, entry->state.num_options);
+        return false;
+    }
+
+    tig_debug_printf("dev pick %d: %s\n", option + 1, entry->state.options[option]);
+    dialog_ui_process_option(entry, option);
+    if (dialog_ui_is_local_pc_in_dialog()) {
+        tig_debug_printf("dev pick: reply: %s\n", entry->state.reply);
+    } else {
+        tig_debug_printf("dev pick: dialog closed, last reply: %s\n", entry->state.reply);
+    }
+
+    return true;
+}

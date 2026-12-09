@@ -363,6 +363,19 @@ Way in and way out (also done by `Convert-VormantownData.ps1`):
   Hidden) on the player once the game has started after `-autoload:`
   (`remaster_dev_before_main_loop`), free and as a scroll would: the player is the caster but
   not the source, so the spell's minimum Intelligence and Willpower do not apply.
+- Developer switch: `ARCANUM_DEV_TALK=<x>,<y>` has the player talk to the NPC with a dialog
+  script nearest to that tile (within 5 tiles), as a click on them would (their `SAP_DIALOG`
+  script from line 0); `<x>,<y>@<x2>,<y2>` first moves that NPC to x2,y2.
+  `ARCANUM_DEV_TALK_PICK=<n>[,<n>...]` then picks those options (1-based) one after the other
+  (`dialog_ui_dev_pick`) and logs each choice and the reply: dialog options take only mouse
+  clicks, and clicks posted to the game window are ignored.
+- The captain's refusal checked in the game this way: the Tarant captain moved to the Ashbury
+  docks answers the Vormantown question with "I don't sail there from this port. Ships for
+  Vormantown leave from the Tarant docks.", "Then let us speak of something else" goes back to
+  his greeting, and the greeting's exit still closes the dialog; at the Tarant docks he names
+  the 200 coin fare. The other three captains with his script (Ashbury, 70094,92129 and
+  102690,116929 on the world map, all with NPC generator data) were not in memory in the
+  save used, so they could not be asked; why was not looked into.
 - Zone exits checked in the game this way, from a save made in Vormantown: the 17 exits
   without conditions (town, mansion, laboratory, sewers, elf island, tree-top, final chamber,
   dwarf island, dwarf levels 1-3) each land on their target tile; the two boats (quests
@@ -403,7 +416,7 @@ maps. The changes are ordinary object fields, kept in the save like any other.
 Priscilla Penn: the original data already lets the player hire her for 100 coin (dialogue line
 90, script line 14). Nothing changed.
 
-Still to do: the refusal at another port, the two boats and the basement with their
+Still to do: the two boats and the basement with their
 conditions met, and a full playthrough with the save test.
 
 ## Save compatibility test

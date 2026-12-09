@@ -669,6 +669,9 @@ bool remaster_vtconvert(const char* src_dir, const char* dst_dir)
 // `ARCANUM_DEV_CAST=<spell>` casts that spell (spell.mes number, e.g. 8 for
 // Sense Hidden) on the player, free and as a scroll would (see
 // remaster_dev_before_main_loop).
+// `ARCANUM_DEV_TALK=<x>,<y>` has the player talk to the NPC with a dialog
+// script nearest to that tile (within 5 tiles), as a click on them would;
+// `ARCANUM_DEV_TALK=<x>,<y>@<x2>,<y2>` first moves that NPC to x2,y2.
 // -----------------------------------------------------------------------------
 
 static void remaster_dev_clear(bool kill)
@@ -827,28 +830,101 @@ void remaster_dev_after_autoload(void)
     }
 }
 
-// REMASTER: `ARCANUM_DEV_CAST` runs here, once the main menu has closed and
-// the game has started, so the casting animation plays in the running game.
+// The NPC with a dialog script nearest to x,y (within 5 tiles), or null.
+static int64_t remaster_dev_find_talker(int x, int y)
+{
+    int64_t best = OBJ_HANDLE_NULL;
+    int best_dist = 6;
+    int dx;
+    int dy;
+    ObjectList objects;
+    ObjectNode* node;
+    Script scr;
+
+    for (dy = -5; dy <= 5; dy++) {
+        for (dx = -5; dx <= 5; dx++) {
+            int dist = abs(dx) > abs(dy) ? abs(dx) : abs(dy);
+            if (dist >= best_dist) {
+                continue;
+            }
+            object_list_location(location_make(x + dx, y + dy), OBJ_TM_NPC, &objects);
+            for (node = objects.head; node != NULL; node = node->next) {
+                obj_arrayfield_script_get(node->obj, OBJ_F_SCRIPTS_IDX, SAP_DIALOG, &scr);
+                if (scr.num != 0 && !critter_is_dead(node->obj)) {
+                    best = node->obj;
+                    best_dist = dist;
+                    break;
+                }
+            }
+            object_list_destroy(&objects);
+        }
+    }
+
+    return best;
+}
+
+// REMASTER: `ARCANUM_DEV_CAST` and `ARCANUM_DEV_TALK` run here, once the
+// main menu has closed and the game has started, so the casting animation
+// and the dialog window open in the running game.
 void remaster_dev_before_main_loop(void)
 {
     const char* value;
     int64_t pc_obj;
-    int spell;
-    MagicTechInvocation mt_invocation;
+    int x;
+    int y;
 
-    value = SDL_getenv("ARCANUM_DEV_CAST");
     pc_obj = player_get_local_pc_obj();
-    if (value == NULL || pc_obj == OBJ_HANDLE_NULL) {
+    if (pc_obj == OBJ_HANDLE_NULL) {
         return;
     }
 
-    spell = atoi(value);
-    // As a scroll would: the player is the parent, but not the source, so
-    // the spell's minimum Intelligence and Willpower do not apply.
-    magictech_invocation_init(&mt_invocation, pc_obj, spell);
-    sub_4440E0(OBJ_HANDLE_NULL, &(mt_invocation.source_obj));
-    sub_4440E0(pc_obj, &(mt_invocation.target_obj));
-    mt_invocation.flags |= MAGICTECH_INVOCATION_FREE;
-    magictech_invocation_run(&mt_invocation);
-    tig_debug_printf("dev cast: spell %d on the player\n", spell);
+    value = SDL_getenv("ARCANUM_DEV_CAST");
+    if (value != NULL) {
+        int spell = atoi(value);
+        MagicTechInvocation mt_invocation;
+
+        // As a scroll would: the player is the parent, but not the source, so
+        // the spell's minimum Intelligence and Willpower do not apply.
+        magictech_invocation_init(&mt_invocation, pc_obj, spell);
+        sub_4440E0(OBJ_HANDLE_NULL, &(mt_invocation.source_obj));
+        sub_4440E0(pc_obj, &(mt_invocation.target_obj));
+        mt_invocation.flags |= MAGICTECH_INVOCATION_FREE;
+        magictech_invocation_run(&mt_invocation);
+        tig_debug_printf("dev cast: spell %d on the player\n", spell);
+    }
+
+    value = SDL_getenv("ARCANUM_DEV_TALK");
+    if (value != NULL && sscanf(value, "%d,%d", &x, &y) == 2) {
+        int64_t npc_obj = remaster_dev_find_talker(x, y);
+        char name[2000];
+        int64_t loc;
+        Script scr;
+        const char* at;
+        int to_x;
+        int to_y;
+
+        if (npc_obj == OBJ_HANDLE_NULL) {
+            tig_debug_printf("dev talk: nobody with a dialog script near %d,%d\n", x, y);
+            return;
+        }
+
+        // `@<x>,<y>`: move the NPC there first (e.g. next to the player after
+        // ARCANUM_DEV_TELEPORT), to test dialog that depends on where they are.
+        at = strchr(value, '@');
+        if (at != NULL && sscanf(at + 1, "%d,%d", &to_x, &to_y) == 2) {
+            sub_43E770(npc_obj, location_make(to_x, to_y), 0, 0);
+        }
+
+        object_examine(npc_obj, pc_obj, name);
+        loc = obj_field_int64_get(npc_obj, OBJ_F_LOCATION);
+        obj_arrayfield_script_get(npc_obj, OBJ_F_SCRIPTS_IDX, SAP_DIALOG, &scr);
+        tig_debug_printf("dev talk: %s at %d,%d script %d: %s\n",
+            name,
+            (int)location_get_x(loc),
+            (int)location_get_y(loc),
+            scr.num,
+            // As a click on the NPC does (tb_ui.c): the dialog script from line
+            // 0, which opens the dialog window through SAT_DIALOG.
+            object_script_execute(pc_obj, npc_obj, OBJ_HANDLE_NULL, SAP_DIALOG, 0) ? "default" : "handled");
+    }
 }
