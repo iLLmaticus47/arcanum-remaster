@@ -291,6 +291,10 @@ typedef enum ScriptActionType {
     SAT_SET_AUTOLEVEL_SCHEME,
     SAT_SET_DAY_STANDPOINT_EX,
     SAT_SET_NIGHT_STANDPOINT_EX,
+    // REMASTER: Shows the slides queued with `SAT_QUEUE_SLIDE` and goes back to
+    // the game (`SAT_END_GAME_AND_PLAY_SLIDES` ends it). Far from the original
+    // actions so that upstream additions can never take its number.
+    SAT_REMASTER_PLAY_SLIDES = 1000,
 } ScriptActionType;
 
 typedef void (*ScriptStartDialogFunc)(int64_t pc_obj, int64_t npc_obj, int script_num, int script_line, int num);

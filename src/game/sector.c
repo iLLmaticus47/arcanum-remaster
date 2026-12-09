@@ -8,6 +8,7 @@
 #include "game/map.h"
 #include "game/obj_file.h"
 #include "game/obj_private.h"
+#include "game/remaster_vormantown.h"
 #include "game/terrain.h"
 #include "game/tile.h"
 #include "game/timeevent.h"
@@ -1718,6 +1719,11 @@ bool sector_load_game(int64_t id, Sector* sector)
     li_update();
     sector_light_list_fold(&(sector->lights), id, &(sector->tiles));
     sector_validate_game("sector post-fold");
+
+    // REMASTER: Vormantown enemies in a sector that loads later (the cache
+    // holds only part of the map) are raised to the player's level as they come
+    // in (see remaster_vormantown.c).
+    remaster_vormantown_scale_sector(id);
 
     if (sector->townmap_info != 0) {
         sector_precache_art(sector);

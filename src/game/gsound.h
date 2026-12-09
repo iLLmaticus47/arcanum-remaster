@@ -28,6 +28,8 @@ void gsound_start_combat_music(int64_t obj);
 void gsound_stop_combat_music(int64_t obj);
 void gsound_lock(void);
 void gsound_unlock(void);
+void gsound_schemes_pause(int fade_duration); // REMASTER
+void gsound_schemes_resume(void); // REMASTER
 void gsound_listener_set(int64_t location);
 void gsound_move(tig_sound_handle_t sound_handle, int64_t location);
 

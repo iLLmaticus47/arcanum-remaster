@@ -302,10 +302,45 @@ Way in and way out (also done by `Convert-VormantownData.ps1`):
 - Developer switch: `ARCANUM_DEV_TELEPORT=<map>,<x>,<y>` (environment variable, map as in
   `maplist.mes`) puts the player there right after `-autoload:` (`remaster_dev_after_autoload`).
   Only the player moves; followers stay where they were.
+- Developer switch: `ARCANUM_DEV_SCRIPT=<script>` runs line 0 of that script right after
+  `-autoload:`, with the player as triggerer and attachee, and logs the result.
 
-Still to do: a single-player ending for script 46 (it ends the game in multiplayer), Priscilla
-Penn hired in town, enemies scaled to the character's level, packing as an archive, and a full
-playthrough with the save test.
+Ending: in multiplayer, Oren Vorman's death (script 46) queued three slides and ended the game
+(`SAT_END_GAME_AND_PLAY_SLIDES`). In the campaign the slides play and the game goes on:
+
+- New script action `SAT_REMASTER_PLAY_SLIDES` (1000, after the last original action, so no
+  original script can contain it). It asks the interface (`ui_play_slides`, a new callback at
+  the end of `UiCallbacks`) to show the queued slides; the bottom bar schedules
+  `ANIM_UI_EVENT_TYPE_REMASTER_SLIDES` 50 ms later, so the slideshow runs after the script and
+  the dialogue that triggered it are done. The event waits while the main menu is open. Anim UI
+  events are not saved, so a new event type leaves the save format alone.
+- `slide_ui_play_queued`: the slideshow of `slide_ui_start` (fade, slide image, voice, at least
+  3 seconds a slide, a key or click skips one, Esc all) without its script and without ending the game. A black
+  window under the 800x600 slides covers the map on larger screens. The map's sound schemes
+  stop while the slides play and come back after (`gsound_schemes_pause`/`_resume`).
+- The converter rebuilds script 46 as QUEUE_SLIDE 100, 101, 102, PLAY_SLIDES, RETURN_AND_SKIP
+  (it checks that the original is the 2-line multiplayer ending first), appends slides 100-102
+  to Arcanum's `rules\slide.mes` (Arcanum's own are 0-55) and copies the three Vormantown
+  images as `slide\vt_*.bmp`: Arcanum has its own `batescastle.bmp`. The voice file
+  `10second.mp3` is Arcanum's.
+
+Enemy scaling (`src/game/remaster_vormantown.c`): Vormantown was made for a multiplayer party,
+and the player may come at any level. Every living enemy below the player's level is raised to
+it: when the player arrives on the map (`teleport_process`), on a level gained there
+(`level_recalc`), and as each sector loads (`sector_load_game`), since enemies kept in sector
+files are in memory only with their sector (on arrival: 201 from the map's mobile objects,
+33 from two sectors). An enemy is an NPC that attacks on sight or is a monster, undead, demon
+or machine and follows nobody. It gets the level itself (hit points with it), +1 strength
+per 4 levels, +1 dexterity per 6 and +1 point of melee, dodge, bow and throwing per 3, where
+the key stat allows it. Checked with a level 11 character: 234 enemies raised, e.g. level 3 to
+11 with strength 3 to 5 and hit points 20 to 40. Nothing happens in multiplayer or on other
+maps. The changes are ordinary object fields, kept in the save like any other.
+
+Priscilla Penn: the original data already lets the player hire her for 100 coin (dialogue line
+90, script line 14). Nothing changed.
+
+Still to do: packing as an archive, walking the zone exits in the game, the refusal at
+another port, and a full playthrough with the save test.
 
 ## Save compatibility test
 

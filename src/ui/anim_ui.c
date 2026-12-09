@@ -209,6 +209,18 @@ bool anim_ui_bkg_process_callback(TimeEvent* timeevent)
     case ANIM_UI_EVENT_TYPE_HIDE_COMPACT_UI:
         compact_ui_message_window_hide();
         break;
+    case ANIM_UI_EVENT_TYPE_REMASTER_SLIDES:
+        // REMASTER: In-game slideshow (`SAT_REMASTER_PLAY_SLIDES`); wait while
+        // a menu is open, as the end-game event does.
+        if (mainmenu_ui_is_active()) {
+            anim_ui_event_add_delay(ANIM_UI_EVENT_TYPE_REMASTER_SLIDES, -1, 300);
+        } else {
+            if (inven_ui_drag_item_obj_get() != OBJ_HANDLE_NULL) {
+                sub_575770();
+            }
+            slide_ui_play_queued();
+        }
+        break;
     default:
         tig_debug_printf("AnimUI: anim_ui_bkg_process_callback: ERROR: Failed to match event type!\n");
         break;

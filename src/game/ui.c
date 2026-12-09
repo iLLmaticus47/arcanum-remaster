@@ -582,6 +582,14 @@ void ui_queue_slide(int slide)
     }
 }
 
+// REMASTER: Shows the queued slides, then the game goes on.
+void ui_play_slides(void)
+{
+    if (ui_callbacks.play_slides != NULL) {
+        ui_callbacks.play_slides();
+    }
+}
+
 // 0x460BA0
 bool ui_gameuilib_mod_load(void)
 {

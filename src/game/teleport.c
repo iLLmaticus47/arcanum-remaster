@@ -20,6 +20,7 @@
 #include "game/tb.h"
 #include "game/tf.h"
 #include "game/ui.h"
+#include "game/remaster_vormantown.h"
 #include "game/wallcheck.h"
 
 /**
@@ -245,6 +246,10 @@ bool teleport_process(TeleportData* teleport_data)
 
             location_origin_set(teleport_data->loc);
             sub_40D860();
+
+            // REMASTER: Arriving in Vormantown raises the enemies to the
+            // player's level (see remaster_vormantown.c).
+            remaster_vormantown_scale_enemies();
         }
 
         if (oid.type != OID_TYPE_NULL) {

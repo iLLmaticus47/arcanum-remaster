@@ -44,6 +44,7 @@ static void refresh_fatigue_bar(int64_t obj);
 static void sub_57CC70(int64_t a1, int64_t a2);
 static void end_death(void);
 static void end_game(void);
+static void play_slides(void);
 static void sub_57CDF0(int a1);
 static void sub_57CE00(void);
 static void sub_57CE10(void);
@@ -148,6 +149,7 @@ bool tb_ui_init(GameInitInfo* init_info)
     callbacks.field_158 = NULL;
     callbacks.field_15C = NULL;
     callbacks.show_inven_npc_identify = show_inven_npc_identify;
+    callbacks.play_slides = play_slides; // REMASTER
     ui_init(&callbacks);
 
     return true;
@@ -295,6 +297,13 @@ void end_death(void)
 void end_game(void)
 {
     anim_ui_event_add_delay(ANIM_UI_EVENT_TYPE_END_GAME, -1, 50);
+}
+
+// REMASTER: Like `end_game`, the slideshow runs from the UI event loop, not
+// from inside the script that asks for it.
+void play_slides(void)
+{
+    anim_ui_event_add_delay(ANIM_UI_EVENT_TYPE_REMASTER_SLIDES, -1, 50);
 }
 
 // 0x57CDF0

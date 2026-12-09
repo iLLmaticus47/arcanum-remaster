@@ -26,6 +26,7 @@
 #include "game/script.h"
 #include "game/player.h"
 #include "game/sector.h"
+#include "game/stat.h"
 #include "game/teleport.h"
 
 typedef struct VtDumpObject {
@@ -140,6 +141,11 @@ static void vtdump_object(FILE* out, VtDumpObject* entry)
 
         vtdump_int(out, obj, proto, "faction", OBJ_F_NPC_FACTION);
         vtdump_int(out, obj, proto, "origin", OBJ_F_NPC_ORIGIN);
+        fprintf(out, "\tlevel=%d\tkos=%d\tstr=%d\twp=%d",
+            stat_base_get(obj, STAT_LEVEL),
+            (obj_field_int32_get(obj, OBJ_F_NPC_FLAGS) & ONF_KOS) != 0,
+            stat_base_get(obj, STAT_STRENGTH),
+            stat_base_get(obj, STAT_WILLPOWER));
         if (gen != 0) {
             fprintf(out, "\tgen_id=%u\tgen_flags=%u\tgen_max_conc=%u\tgen_max_total=%u",
                 (gen >> 19) & 0xFF,
@@ -645,24 +651,46 @@ bool remaster_vtconvert(const char* src_dir, const char* dst_dir)
 // `ARCANUM_DEV_TELEPORT=<map>,<x>,<y>` set (map as in maplist.mes, e.g. 5081),
 // a save loaded with `-autoload:` puts the player there right away. Used to
 // test the Vormantown map and the ship captains without walking there.
+// `ARCANUM_DEV_SCRIPT=<script>` then runs that script from its first line with
+// the player as triggerer and attachee, as a timed call would (`SAT_CALL_SCRIPT_IN`),
+// e.g. 46 for Vormantown's ending without fighting Oren Vorman.
 // -----------------------------------------------------------------------------
 
 void remaster_dev_after_autoload(void)
 {
-    const char* value = SDL_getenv("ARCANUM_DEV_TELEPORT");
+    const char* value;
     int map;
     int x;
     int y;
-    TeleportData teleport_data;
+    int num;
 
-    if (value == NULL || sscanf(value, "%d,%d,%d", &map, &x, &y) != 3) {
-        return;
+    value = SDL_getenv("ARCANUM_DEV_TELEPORT");
+    if (value != NULL && sscanf(value, "%d,%d,%d", &map, &x, &y) == 3) {
+        TeleportData teleport_data;
+
+        memset(&teleport_data, 0, sizeof(teleport_data));
+        teleport_data.flags = 0;
+        teleport_data.obj = player_get_local_pc_obj();
+        teleport_data.map = map - 4999;
+        teleport_data.loc = location_make(x, y);
+        tig_debug_printf("dev teleport: map %d at %d,%d: %s\n", map, x, y, teleport_do(&teleport_data) ? "ok" : "failed");
     }
 
-    memset(&teleport_data, 0, sizeof(teleport_data));
-    teleport_data.flags = 0;
-    teleport_data.obj = player_get_local_pc_obj();
-    teleport_data.map = map - 4999;
-    teleport_data.loc = location_make(x, y);
-    tig_debug_printf("dev teleport: map %d at %d,%d: %s\n", map, x, y, teleport_do(&teleport_data) ? "ok" : "failed");
+    value = SDL_getenv("ARCANUM_DEV_SCRIPT");
+    if (value != NULL && sscanf(value, "%d", &num) == 1) {
+        Script scr;
+        ScriptInvocation invocation;
+
+        memset(&scr, 0, sizeof(scr));
+        scr.num = num;
+        script_load_hdr(&scr);
+
+        invocation.script = &scr;
+        invocation.triggerer_obj = player_get_local_pc_obj();
+        invocation.attachee_obj = invocation.triggerer_obj;
+        invocation.attachment_point = SAP_USE;
+        invocation.extra_obj = OBJ_HANDLE_NULL;
+        invocation.line = 0;
+        tig_debug_printf("dev script %d: %s\n", num, script_execute(&invocation) ? "ran" : "failed");
+    }
 }

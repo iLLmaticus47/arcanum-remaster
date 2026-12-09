@@ -19,6 +19,8 @@ typedef enum AnimUiEventType {
     ANIM_UI_EVENT_TYPE_REFRESH_COMBAT_UI,
     ANIM_UI_EVENT_TYPE_END_RANDOM_ENCOUNTER,
     ANIM_UI_EVENT_TYPE_HIDE_COMPACT_UI,
+    // REMASTER: Slideshow that goes back to the game (`SAT_REMASTER_PLAY_SLIDES`).
+    ANIM_UI_EVENT_TYPE_REMASTER_SLIDES,
 } AnimUiEventType;
 
 bool anim_ui_init(GameInitInfo* init_info);

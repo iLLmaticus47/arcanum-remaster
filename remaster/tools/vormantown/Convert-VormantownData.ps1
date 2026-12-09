@@ -369,3 +369,47 @@ Repair-DialogLine 'dlg\00013veryk.dlg' 132 '127' '125' '' ''
 Repair-DialogLine 'dlg\00027priscilla_penn.dlg' 225 '278' '263' 'jo 0 281' 'jo 0 266'
 Repair-DialogLine 'dlg\00027priscilla_penn.dlg' 226 '278' '263' 'jo 0 281' 'jo 0 266'
 "dlg: 5 Vormantown dialogue lines repaired"
+
+# --- Ending ------------------------------------------------------------------
+# Oren Vorman's death (script 45) calls script 46 ten seconds later, which in
+# multiplayer ends the game with Vormantown's three slides (queued by its
+# script 997, which is left out). In the campaign that would end Arcanum, so
+# script 46 queues the same slides itself and shows them with the remaster's
+# SAT_REMASTER_PLAY_SLIDES, after which the game goes on. The slides join
+# Arcanum's slide list as 100-102 (Arcanum's run to 55) under new file names,
+# since Arcanum has a slide\batescastle.bmp of its own; 10second.mp3 is
+# Arcanum's.
+
+$SAT_RETURN_AND_SKIP_DEFAULT = 1
+$SAT_QUEUE_SLIDE = 131
+$SAT_END_GAME_AND_PLAY_SLIDES = 132
+$SAT_REMASTER_PLAY_SLIDES = 1000
+$slides = @(@(100, 'oren.bmp'), @(101, 'batescastle.bmp'), @(102, 'bodiesneverfound.bmp'))
+
+$endScr = Read-Bytes $vt 'scr\00046end_game.scr'
+if ([BitConverter]::ToInt32($endScr, 52) -ne 2 -or [BitConverter]::ToInt32($endScr, 44 + 64) -ne $SAT_END_GAME_AND_PLAY_SLIDES) { throw "Script 46 is not the end-game script" }
+function New-ActionLine([int] $action, [int] $value) {
+    $line = New-Object byte[] 0x84
+    [BitConverter]::GetBytes($action).CopyTo($line, 44)
+    $line[44 + 4] = $SVT_NUMBER
+    [BitConverter]::GetBytes($value).CopyTo($line, 44 + 12)
+    return ,$line
+}
+$lines = @()
+foreach ($s in $slides) { $lines += ,(New-ActionLine $SAT_QUEUE_SLIDE $s[0]) }
+$lines += ,(New-ActionLine $SAT_REMASTER_PLAY_SLIDES 0)
+$lines += ,(New-ActionLine $SAT_RETURN_AND_SKIP_DEFAULT 0)
+$header = New-Object byte[] 64
+[Array]::Copy($endScr, $header, 64)
+[BitConverter]::GetBytes([int]0).CopyTo($header, 52)
+Write-Out 'scr\00046end_game.scr' (Add-ScriptLines $header $lines)
+
+$slideMes = (Read-Text $arc 'rules\slide.mes').TrimEnd("`r", "`n")
+if ($slideMes -match '(?m)^\{10[0-2]\}') { throw "Arcanum's slide.mes already has slides 100-102" }
+$slideMes += "`r`n`r`n// REMASTER: Vormantown ending (script 46).`r`n"
+foreach ($s in $slides) {
+    $slideMes += "{$($s[0])}{vt_$($s[1]) 10second.mp3}`r`n"
+    Write-Out "slide\vt_$($s[1])" (Read-Bytes $vt "slide\$($s[1])")
+}
+Write-Out 'rules\slide.mes' $slideMes
+"scr\00046end_game.scr: slides 100-102 shown in game, the game goes on"

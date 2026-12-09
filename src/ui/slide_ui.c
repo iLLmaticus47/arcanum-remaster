@@ -156,6 +156,75 @@ void slide_ui_start(int type)
 }
 
 /**
+ * REMASTER: Shows the slides a script queued (`SAT_QUEUE_SLIDE`) and returns
+ * to the game, which goes on (`SAT_REMASTER_PLAY_SLIDES`). The same slideshow
+ * as `slide_ui_start`, without its script and without ending the game: the
+ * map's music stops while the slides play and comes back afterwards.
+ */
+void slide_ui_play_queued(void)
+{
+    TigWindowData window_data;
+    tig_window_handle_t window_handle;
+    tig_window_handle_t backdrop_handle = TIG_WINDOW_HANDLE_INVALID;
+    tig_sound_handle_t sound_handle;
+    int index;
+
+    if (slide_ui_queue_size == 0) {
+        return;
+    }
+
+    slide_ui_active = true;
+    slide_ui_fade_out();
+
+    // The slides are 800x600: a black window under them hides the map around
+    // them on larger screens.
+    window_data.flags = TIG_WINDOW_ALWAYS_ON_TOP;
+    window_data.rect.x = 0;
+    window_data.rect.y = 0;
+    window_data.rect.width = hrp_iso_window_width_get();
+    window_data.rect.height = hrp_iso_window_height_get();
+    window_data.background_color = 0;
+    if (tig_window_create(&window_data, &backdrop_handle) != TIG_OK) {
+        backdrop_handle = TIG_WINDOW_HANDLE_INVALID;
+    }
+
+    window_data.flags = TIG_WINDOW_ALWAYS_ON_TOP;
+    window_data.rect.x = 0;
+    window_data.rect.y = 0;
+    window_data.rect.width = 800;
+    window_data.rect.height = 600;
+    window_data.background_color = 0;
+    hrp_apply(&(window_data.rect), GRAVITY_CENTER_HORIZONTAL | GRAVITY_CENTER_VERTICAL);
+
+    if (tig_window_create(&window_data, &window_handle) == TIG_OK) {
+        gsound_schemes_pause(25);
+        tig_mouse_hide();
+        sound_handle = gsound_play_music_indefinitely("sound\\music\\DwarvenMusic.mp3", 25);
+
+        for (index = 0; index < slide_ui_queue_size; index++) {
+            if (!slide_ui_do_slide(window_handle, slide_ui_queue[index])) {
+                break;
+            }
+        }
+
+        tig_sound_destroy(sound_handle);
+        tig_window_destroy(window_handle);
+        if (backdrop_handle != TIG_WINDOW_HANDLE_INVALID) {
+            tig_window_destroy(backdrop_handle);
+        }
+        gsound_schemes_resume();
+
+        tig_mouse_show();
+        gamelib_redraw();
+        tig_window_display();
+    }
+
+    slide_ui_queue_clear();
+    slide_ui_fade_in();
+    slide_ui_active = false;
+}
+
+/**
  * Configures the slide UI by executing a script for the given type.
  *
  * The script is assumed to call `slide_ui_enqueue` via appropriate action, up

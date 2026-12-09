@@ -1832,6 +1832,35 @@ void gsound_unlock(void)
     }
 }
 
+// REMASTER: Scheme indices saved by `gsound_schemes_pause`.
+static int gsound_paused_scheme_idxs[GSOUND_SCHEME_SLOTS];
+
+/**
+ * REMASTER: Stops the map's music and ambient schemes (fading out) and
+ * remembers them for `gsound_schemes_resume`. Unlike `gsound_lock`, other music
+ * and voice can still play in between: used by the in-game slideshow.
+ */
+void gsound_schemes_pause(int fade_duration)
+{
+    int type;
+
+    for (type = 0; type < GSOUND_SCHEME_SLOTS; type++) {
+        gsound_paused_scheme_idxs[type] = gsound_active_schemes[type].scheme_num != 0
+            ? gsound_active_schemes[type].scheme_idx
+            : 0;
+    }
+
+    gsound_scheme_stop_all(fade_duration);
+}
+
+/**
+ * REMASTER: Restarts the schemes stopped by `gsound_schemes_pause`.
+ */
+void gsound_schemes_resume(void)
+{
+    gsound_play_scheme(gsound_paused_scheme_idxs[0], gsound_paused_scheme_idxs[1]);
+}
+
 /**
  * Sets the listener position in normalized (origin-relative) screen-space
  * coordinates and recalculates all active positional sounds.
