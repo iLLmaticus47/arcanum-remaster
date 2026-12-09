@@ -277,8 +277,22 @@ result.
   scripts (teleports to 5001, quest checks), dialogues (`qu`, `qa`, `qb` in the condition
   and action fields only) and message files (Arcanum's file with the Vormantown entries
   appended, so it fails if a target number is taken). Town map images unpack to about 7 GB
-  of bitmaps, so they are written only with `-IncludeTownmaps`; the finished mod will keep
-  them compressed in its archive.
+  of bitmaps, so they are written only with `-IncludeTownmaps`; the packed mod keeps them
+  compressed (below).
+- `remaster/tools/vormantown/Pack-VormantownMod.ps1 -GameDir <game> -ConvertedDir <converter
+  out> -MapDir <vtconvert\maps\vormantown> -Out <...\Arcanum.PATCH5>`: one archive in the
+  game's DAT format with everything the mod adds or changes: the converter's files, the
+  converted map under `maps\vormantown`, and the town map images copied still compressed
+  from `Vormantown.dat` (17 MB, 10,361 files). It is installed as `modules\Arcanum.PATCH<n>`;
+  the original archives stay untouched. The engine adds `Arcanum.dat`, then `PATCH0` to
+  `PATCH9` (a later one wins), then the loose `modules\Arcanum` folder. The mod's changed
+  Arcanum files (message files with Vormantown entries appended) come from `Arcanum.dat`,
+  `PATCH0` and `PATCH1`, so the archive must sit above those; the tool stops if a higher
+  patch (UAP's `PATCH9`) holds one of its files. Entries are sorted by lower-case name (the
+  engine finds them with a binary search) and every folder has an entry, so file searches
+  such as `*.mob` work. The tool reads the archive back and compares every file with its
+  source. Checked in the game with the loose files removed: Vormantown, its town map, the
+  ending slides and the Tarant captain's question all load from the archive.
 
 Way in and way out (also done by `Convert-VormantownData.ps1`):
 
@@ -339,8 +353,8 @@ maps. The changes are ordinary object fields, kept in the save like any other.
 Priscilla Penn: the original data already lets the player hire her for 100 coin (dialogue line
 90, script line 14). Nothing changed.
 
-Still to do: packing as an archive, walking the zone exits in the game, the refusal at
-another port, and a full playthrough with the save test.
+Still to do: walking the zone exits in the game, the refusal at another port, and a full
+playthrough with the save test.
 
 ## Save compatibility test
 
