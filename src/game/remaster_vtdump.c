@@ -22,6 +22,7 @@
 #include "game/obj.h"
 #include "game/obj_file.h"
 #include "game/obj_id.h"
+#include "game/object.h"
 #include "game/proto.h"
 #include "game/script.h"
 #include "game/player.h"
@@ -654,6 +655,9 @@ bool remaster_vtconvert(const char* src_dir, const char* dst_dir)
 // `ARCANUM_DEV_SCRIPT=<script>` then runs that script from its first line with
 // the player as triggerer and attachee, as a timed call would (`SAT_CALL_SCRIPT_IN`),
 // e.g. 46 for Vormantown's ending without fighting Oren Vorman.
+// `ARCANUM_DEV_USE=<x>,<y>` has the player use the objects on that tile of the
+// current map that have a use script (`object_script_execute`, `SAP_USE`), as a
+// click on them would: e.g. Vormantown's zone exits, from a save made there.
 // -----------------------------------------------------------------------------
 
 void remaster_dev_after_autoload(void)
@@ -692,5 +696,39 @@ void remaster_dev_after_autoload(void)
         invocation.extra_obj = OBJ_HANDLE_NULL;
         invocation.line = 0;
         tig_debug_printf("dev script %d: %s\n", num, script_execute(&invocation) ? "ran" : "failed");
+    }
+
+    value = SDL_getenv("ARCANUM_DEV_USE");
+    if (value != NULL && sscanf(value, "%d,%d", &x, &y) == 2) {
+        int64_t pc_obj = player_get_local_pc_obj();
+        int64_t loc = location_make(x, y);
+        ObjectList objects;
+        ObjectNode* node;
+        Script scr;
+        int used = 0;
+
+        tig_debug_printf("dev use: player at %d,%d\n",
+            (int)location_get_x(obj_field_int64_get(pc_obj, OBJ_F_LOCATION)),
+            (int)location_get_y(obj_field_int64_get(pc_obj, OBJ_F_LOCATION)));
+
+        object_list_location(loc, OBJ_TM_ALL, &objects);
+        for (node = objects.head; node != NULL; node = node->next) {
+            obj_arrayfield_script_get(node->obj, OBJ_F_SCRIPTS_IDX, SAP_USE, &scr);
+            if (scr.num == 0) {
+                continue;
+            }
+            tig_debug_printf("dev use: %d,%d type %d script %d: %s\n",
+                x,
+                y,
+                obj_field_int32_get(node->obj, OBJ_F_TYPE),
+                scr.num,
+                object_script_execute(pc_obj, node->obj, OBJ_HANDLE_NULL, SAP_USE, 0) ? "default" : "handled");
+            used++;
+        }
+        object_list_destroy(&objects);
+
+        if (used == 0) {
+            tig_debug_printf("dev use: nothing with a use script at %d,%d\n", x, y);
+        }
     }
 }

@@ -318,6 +318,13 @@ Way in and way out (also done by `Convert-VormantownData.ps1`):
   Only the player moves; followers stay where they were.
 - Developer switch: `ARCANUM_DEV_SCRIPT=<script>` runs line 0 of that script right after
   `-autoload:`, with the player as triggerer and attachee, and logs the result.
+- Developer switch: `ARCANUM_DEV_USE=<x>,<y>` has the player use whatever has a use script on
+  that tile of the current map (`object_script_execute`, as a click would) and logs it.
+- Zone exits checked in the game this way, from a save made in Vormantown: the 17 exits
+  without conditions (town, mansion, laboratory, sewers, elf island, tree-top, final chamber,
+  dwarf island, dwarf levels 1-3) each land on their target tile; the two boats (quests
+  1902/1903 not taken) and the mansion basement (no key 4424, flag 11 unset) keep the player
+  where they are, as they should.
 
 Ending: in multiplayer, Oren Vorman's death (script 46) queued three slides and ended the game
 (`SAT_END_GAME_AND_PLAY_SLIDES`). In the campaign the slides play and the game goes on:
@@ -353,8 +360,8 @@ maps. The changes are ordinary object fields, kept in the save like any other.
 Priscilla Penn: the original data already lets the player hire her for 100 coin (dialogue line
 90, script line 14). Nothing changed.
 
-Still to do: walking the zone exits in the game, the refusal at another port, and a full
-playthrough with the save test.
+Still to do: the refusal at another port, the two boats and the basement with their
+conditions met, and a full playthrough with the save test.
 
 ## Save compatibility test
 
