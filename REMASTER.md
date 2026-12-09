@@ -344,6 +344,12 @@ Way in and way out (also done by `Convert-VormantownData.ps1`):
   `-autoload:`, with the player as triggerer and attachee, and logs the result.
 - Developer switch: `ARCANUM_DEV_USE=<x>,<y>` has the player use whatever has a use script on
   that tile of the current map (`object_script_execute`, as a click would) and logs it.
+- Developer switch: `ARCANUM_DEV_CLEAR=list` logs every NPC in memory on the current map
+  (name, place, level, faction, flags); `ARCANUM_DEV_CLEAR=kill` kills those that attack the
+  player on sight (`ONF_KOS` of another faction, or the player on their shitlist), with the
+  player as the killer through `combat_dmg`, so death scripts, experience, alignment and the
+  logbook work as after a fight. Followers and peaceful NPCs are left alone. Only NPCs in
+  memory count (a far sector's own NPCs load with it).
 - Zone exits checked in the game this way, from a save made in Vormantown: the 17 exits
   without conditions (town, mansion, laboratory, sewers, elf island, tree-top, final chamber,
   dwarf island, dwarf levels 1-3) each land on their target tile; the two boats (quests

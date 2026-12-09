@@ -21,6 +21,9 @@
 #include "game/location.h"
 #include "game/obj.h"
 #include "game/obj_file.h"
+#include "game/ai.h"
+#include "game/combat.h"
+#include "game/critter.h"
 #include "game/obj_id.h"
 #include "game/object.h"
 #include "game/proto.h"
@@ -658,7 +661,89 @@ bool remaster_vtconvert(const char* src_dir, const char* dst_dir)
 // `ARCANUM_DEV_USE=<x>,<y>` has the player use the objects on that tile of the
 // current map that have a use script (`object_script_execute`, `SAP_USE`), as a
 // click on them would: e.g. Vormantown's zone exits, from a save made there.
+// `ARCANUM_DEV_CLEAR=list` logs every NPC in memory on the current map;
+// `ARCANUM_DEV_CLEAR=kill` kills those that would attack the player on sight
+// (`ai_check_kos`), with the player as the killer: death scripts, experience,
+// alignment and the logbook as after a fight. Followers are never touched.
 // -----------------------------------------------------------------------------
+
+static void remaster_dev_clear(bool kill)
+{
+    int64_t pc_obj = player_get_local_pc_obj();
+    int64_t obj;
+    int64_t loc;
+    int iter;
+    int npcs = 0;
+    int hostile = 0;
+    int killed = 0;
+    int xp_before;
+    char name[2000];
+
+    if (pc_obj == OBJ_HANDLE_NULL) {
+        return;
+    }
+
+    xp_before = stat_base_get(pc_obj, STAT_EXPERIENCE_POINTS);
+
+    if (obj_inst_first(&obj, &iter)) {
+        do {
+            bool dead;
+            bool follower;
+            int kos;
+
+            if (obj_field_int32_get(obj, OBJ_F_TYPE) != OBJ_TYPE_NPC
+                || (obj_field_int32_get(obj, OBJ_F_FLAGS) & (OF_DESTROYED | OF_OFF)) != 0) {
+                continue;
+            }
+
+            npcs++;
+            dead = critter_is_dead(obj);
+            follower = critter_pc_leader_get(obj) != OBJ_HANDLE_NULL;
+            // The faction part of `ai_check_kos`, without its "can see the
+            // player" test, so enemies anywhere on the map count.
+            kos = !dead
+                && !follower
+                && (((obj_field_int32_get(obj, OBJ_F_NPC_FLAGS) & ONF_KOS) != 0
+                        && (obj_field_int32_get(obj, OBJ_F_NPC_FLAGS) & ONF_KOS_OVERRIDE) == 0
+                        && !critter_faction_same(obj, pc_obj))
+                    || ai_shitlist_has(obj, pc_obj));
+            loc = obj_field_int64_get(obj, OBJ_F_LOCATION);
+            object_examine(obj, pc_obj, name);
+
+            tig_debug_printf("dev clear: %-30s at %d,%d level %d faction %d npcflags %08x%s%s%s\n",
+                name,
+                (int)location_get_x(loc),
+                (int)location_get_y(loc),
+                stat_level_get(obj, STAT_LEVEL),
+                critter_faction_get(obj),
+                obj_field_int32_get(obj, OBJ_F_NPC_FLAGS),
+                dead ? " dead" : "",
+                follower ? " follower" : "",
+                kos != 0 ? " HOSTILE" : "");
+
+            if (kos != 0) {
+                hostile++;
+                if (kill) {
+                    CombatContext combat;
+
+                    sub_4B2210(pc_obj, obj, &combat);
+                    combat.dam_flags |= CDF_DEATH;
+                    combat_dmg(&combat);
+                    if (critter_is_dead(obj)) {
+                        killed++;
+                    }
+                }
+            }
+        } while (obj_inst_next(&obj, &iter));
+    }
+
+    tig_debug_printf("dev clear: %d NPCs, %d hostile, %d killed, experience %d -> %d\n",
+        npcs,
+        hostile,
+        killed,
+        xp_before,
+        stat_base_get(pc_obj, STAT_EXPERIENCE_POINTS));
+}
 
 void remaster_dev_after_autoload(void)
 {
@@ -730,5 +815,10 @@ void remaster_dev_after_autoload(void)
         if (used == 0) {
             tig_debug_printf("dev use: nothing with a use script at %d,%d\n", x, y);
         }
+    }
+
+    value = SDL_getenv("ARCANUM_DEV_CLEAR");
+    if (value != NULL) {
+        remaster_dev_clear(SDL_strcasecmp(value, "kill") == 0);
     }
 }
