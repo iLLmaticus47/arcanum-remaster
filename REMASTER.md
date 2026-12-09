@@ -350,7 +350,8 @@ Way in and way out (also done by `Convert-VormantownData.ps1`):
   `maplist.mes`) puts the player there right after `-autoload:` (`remaster_dev_after_autoload`).
   Followers come along, as with any teleport (except those told to wait).
 - Developer switch: `ARCANUM_DEV_SCRIPT=<script>` runs line 0 of that script right after
-  `-autoload:`, with the player as triggerer and attachee, and logs the result.
+  `-autoload:`, with the player as triggerer and attachee, and logs the result. `<script>:<line>`
+  starts at that line.
 - Developer switch: `ARCANUM_DEV_USE=<x>,<y>` has the player use whatever has a use script on
   that tile of the current map (`object_script_execute`, as a click would) and logs it.
 - Developer switch: `ARCANUM_DEV_CLEAR=list` logs every NPC in memory on the current map
@@ -366,8 +367,9 @@ Way in and way out (also done by `Convert-VormantownData.ps1`):
 - Developer switch: `ARCANUM_DEV_TALK=<x>,<y>` has the player talk to the NPC with a dialog
   script nearest to that tile (within 5 tiles), as a click on them would (their `SAP_DIALOG`
   script from line 0); `<x>,<y>@<x2>,<y2>` first moves that NPC to x2,y2.
-  `ARCANUM_DEV_TALK_PICK=<n>[,<n>...]` then picks those options (1-based) one after the other
-  (`dialog_ui_dev_pick`) and logs each choice and the reply: dialog options take only mouse
+  `ARCANUM_DEV_TALK_PICK=<pick>[;<pick>...]` then picks those options one after the other, each
+  by number (1-based) or by the start of its text (`dialog_ui_dev_pick`), and logs the options,
+  each choice and the reply: dialog options take only mouse
   clicks, and clicks posted to the game window are ignored.
 - The captain's refusal checked in the game this way: the Tarant captain moved to the Ashbury
   docks answers the Vormantown question with "I don't sail there from this port. Ships for
@@ -381,6 +383,12 @@ Way in and way out (also done by `Convert-VormantownData.ps1`):
   dwarf island, dwarf levels 1-3) each land on their target tile; the two boats (quests
   1902/1903 not taken) and the mansion basement (no key 4424, flag 11 unset) keep the player
   where they are, as they should.
+- With their conditions met, checked the same way from a copy of that save: the quests taken
+  in real dialog through `ARCANUM_DEV_TALK`/`_PICK` (Shackleford 1901, Qin'ar 1902, Veryk
+  1903, each "Done."), the elven boat lands on 1976,421 and the dwarven boat on 1876,805;
+  with Shackleford's key (his script line 8, `SAT_CREATE_ITEM 12062`, which his dialog runs
+  late in the story) the trap door takes the player down to 1651,73, and without it the
+  player stays put.
 
 Ending: in multiplayer, Oren Vorman's death (script 46) queued three slides and ended the game
 (`SAT_END_GAME_AND_PLAY_SLIDES`). In the campaign the slides play and the game goes on:
@@ -416,8 +424,7 @@ maps. The changes are ordinary object fields, kept in the save like any other.
 Priscilla Penn: the original data already lets the player hire her for 100 coin (dialogue line
 90, script line 14). Nothing changed.
 
-Still to do: the two boats and the basement with their
-conditions met, and a full playthrough with the save test.
+Still to do: a full playthrough with the save test.
 
 ## Save compatibility test
 

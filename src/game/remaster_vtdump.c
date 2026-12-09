@@ -658,7 +658,8 @@ bool remaster_vtconvert(const char* src_dir, const char* dst_dir)
 // test the Vormantown map and the ship captains without walking there.
 // `ARCANUM_DEV_SCRIPT=<script>` then runs that script from its first line with
 // the player as triggerer and attachee, as a timed call would (`SAT_CALL_SCRIPT_IN`),
-// e.g. 46 for Vormantown's ending without fighting Oren Vorman.
+// e.g. 46 for Vormantown's ending without fighting Oren Vorman;
+// `<script>:<line>` starts at that line.
 // `ARCANUM_DEV_USE=<x>,<y>` has the player use the objects on that tile of the
 // current map that have a use script (`object_script_execute`, `SAP_USE`), as a
 // click on them would: e.g. Vormantown's zone exits, from a save made there.
@@ -786,8 +787,12 @@ void remaster_dev_after_autoload(void)
         invocation.attachee_obj = invocation.triggerer_obj;
         invocation.attachment_point = SAP_USE;
         invocation.extra_obj = OBJ_HANDLE_NULL;
-        invocation.line = 0;
-        tig_debug_printf("dev script %d: %s\n", num, script_execute(&invocation) ? "ran" : "failed");
+        // `<script>:<line>` starts at that line instead of line 0.
+        invocation.line = strchr(value, ':') != NULL ? atoi(strchr(value, ':') + 1) : 0;
+        tig_debug_printf("dev script %d line %d: %s\n",
+            num,
+            invocation.line,
+            script_execute(&invocation) ? "ran" : "failed");
     }
 
     value = SDL_getenv("ARCANUM_DEV_USE");

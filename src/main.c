@@ -611,19 +611,19 @@ int main(int argc, char** argv)
     tig_debug_printf("%s\n", msg);
 
     // REMASTER: Developer spell cast and talk after autoload (`ARCANUM_DEV_CAST`,
-    // `ARCANUM_DEV_TALK`), then `ARCANUM_DEV_TALK_PICK=<n>[,<n>...]` picks those
-    // dialog options (1-based) one after the other.
+    // `ARCANUM_DEV_TALK`), then `ARCANUM_DEV_TALK_PICK=<pick>[;<pick>...]` picks
+    // those dialog options one after the other: each is the option's number
+    // (1-based) or the start of its text.
     remaster_dev_before_main_loop();
     {
         const char* picks = SDL_getenv("ARCANUM_DEV_TALK_PICK");
         while (picks != NULL && *picks != '\0') {
-            if (!dialog_ui_dev_pick(atoi(picks) - 1)) {
+            const char* end = strchr(picks, ';');
+            size_t len = end != NULL ? (size_t)(end - picks) : strlen(picks);
+            if (!dialog_ui_dev_pick(picks, len)) {
                 break;
             }
-            picks = strchr(picks, ',');
-            if (picks != NULL) {
-                picks++;
-            }
+            picks = end != NULL ? end + 1 : NULL;
         }
     }
 

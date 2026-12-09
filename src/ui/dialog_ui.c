@@ -1,6 +1,8 @@
 #include "ui/dialog_ui.h"
 
 #include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
 
 #include "game/ai.h"
 #include "game/anim.h"
@@ -518,22 +520,45 @@ void dialog_ui_speech_stop(void)
     }
 }
 
-// REMASTER: Developer switch `ARCANUM_DEV_TALK_PICK` (see main.c): picks
-// option `option` (0-based) of the local PC's open dialog, as a click on it
-// would, and logs the choice and the reply. Dialog options take only mouse
+// REMASTER: Logs the options of an open dialog (ARCANUM_DEV_TALK_PICK).
+static void dialog_ui_dev_log_options(DialogUiEntry* entry)
+{
+    int index;
+
+    for (index = 0; index < entry->state.num_options; index++) {
+        tig_debug_printf("dev pick:   %d) %s\n", index + 1, entry->state.options[index]);
+    }
+}
+
+// REMASTER: Developer switch `ARCANUM_DEV_TALK_PICK` (see main.c): picks an
+// option of the local PC's open dialog, as a click on it would, and logs the
+// options, the choice and the reply. `pick` is the option's number (1-based)
+// or the start of its text (`len` characters). Dialog options take only mouse
 // clicks, and clicks posted to the window are ignored.
-bool dialog_ui_dev_pick(int option)
+bool dialog_ui_dev_pick(const char* pick, size_t len)
 {
     DialogUiEntry* entry;
+    int option;
 
     if (!dialog_ui_is_local_pc_in_dialog()) {
-        tig_debug_printf("dev pick %d: no dialog open\n", option + 1);
+        tig_debug_printf("dev pick %.*s: no dialog open\n", (int)len, pick);
         return false;
     }
 
     entry = sub_567420(player_get_local_pc_obj());
+    if (pick[0] >= '0' && pick[0] <= '9') {
+        option = atoi(pick) - 1;
+    } else {
+        for (option = 0; option < entry->state.num_options; option++) {
+            if (strncmp(entry->state.options[option], pick, len) == 0) {
+                break;
+            }
+        }
+    }
+
     if (option < 0 || option >= entry->state.num_options) {
-        tig_debug_printf("dev pick %d: only %d options\n", option + 1, entry->state.num_options);
+        tig_debug_printf("dev pick %.*s: no such option\n", (int)len, pick);
+        dialog_ui_dev_log_options(entry);
         return false;
     }
 
@@ -541,6 +566,7 @@ bool dialog_ui_dev_pick(int option)
     dialog_ui_process_option(entry, option);
     if (dialog_ui_is_local_pc_in_dialog()) {
         tig_debug_printf("dev pick: reply: %s\n", entry->state.reply);
+        dialog_ui_dev_log_options(entry);
     } else {
         tig_debug_printf("dev pick: dialog closed, last reply: %s\n", entry->state.reply);
     }
