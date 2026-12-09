@@ -10,7 +10,6 @@
 #include "game/broadcast.h"
 #include "game/quest_items.h"
 #include "game/rarity.h"
-#include "game/remaster_config.h"
 #include "game/combat.h"
 #include "game/critter.h"
 #include "game/curse.h"
@@ -2931,18 +2930,6 @@ void intgame_process_event(TigMessage* msg)
             }
             return;
         }
-    }
-
-    // REMASTER: Smooth mouse-wheel camera zoom over the isometric world viewport
-    // (ignored when hovering any UI bar, portrait, message log, inventory, or map).
-    if (msg->type == TIG_MESSAGE_MOUSE
-        && msg->data.mouse.event == TIG_MESSAGE_MOUSE_WHEEL
-        && msg->data.mouse.dy != 0
-        && remaster_config_get()->camera_zoom
-        && intgame_mode_supports_scrolling(intgame_mode_get())
-        && sub_5517A0(msg)) {
-        tig_video_world_zoom_step(msg->data.mouse.dy);
-        return;
     }
 
     switch (intgame_mode_get()) {

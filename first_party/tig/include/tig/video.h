@@ -115,44 +115,13 @@ int tig_video_fill(const TigRect* rect, tig_color_t color);
 int tig_video_flip(void);
 
 // REMASTER: Layered rendering (world layer below the interface layer).
-#define TIG_VIDEO_MAX_WORLD_LIGHTS 32
-
-typedef struct TigVideoWorldLight {
-    float x;       // center X in normalized world coordinates (0..1)
-    float y;       // center Y in normalized world coordinates (0..1)
-    float rx;      // horizontal radius in normalized world coordinates
-    float ry;      // vertical radius in normalized world coordinates
-    float r;       // light color R (0..1)
-    float g;       // light color G (0..1)
-    float b;       // light color B (0..1)
-    float flicker; // 1.0 if animated light, else 0.0
-} TigVideoWorldLight;
-
 bool tig_video_is_layered(void);
 void tig_video_world_size(int* width_ptr, int* height_ptr);
 void tig_video_world_buffer_set(TigVideoBuffer* video_buffer);
-TigVideoBuffer* tig_video_world_buffer_get(void);
 void tig_video_world_visible_set(bool visible);
 void tig_video_world_suppress(bool suppress);
 void tig_video_world_invalidate(const TigRect* rect); // REMASTER: changed part of the world buffer
-void tig_video_world_lights_set(const TigVideoWorldLight* lights, int count, float outdoor_r, float outdoor_g, float outdoor_b);
 void tig_video_capture_request(const char* path);
-
-// REMASTER: GPU 2x HD world rendering (WorldHD), live graphics settings, water mask & camera zoom.
-typedef bool (*TigVideoWaterChecker)(tig_art_id_t art_id);
-bool tig_video_world_hd_active(void);
-void tig_video_world_hd_fill(const TigRect* rect, tig_color_t color);
-void tig_video_world_hd_scroll(int dx, int dy);
-void tig_video_world_hd_art_blit(const TigArtBlitInfo* blit_info);
-void tig_video_world_hd_vbuf_blit(TigVideoBuffer* src_vbuf, const TigRect* src_rect, const TigRect* dst_rect, uint8_t alpha);
-void tig_video_world_water_checker_set(TigVideoWaterChecker checker);
-void tig_video_post_settings_set(float sharpen, float bloom, float atmosphere, float vignette, float relief, float water_fx, float fog_fx);
-void tig_video_world_hd_set(bool enabled, unsigned int category_mask);
-void tig_video_world_zoom_step(int wheel_dy);
-void tig_video_world_zoom_set_target(float zoom);
-void tig_video_world_zoom_reset(void);
-float tig_video_world_zoom_get(void);
-float tig_video_world_zoom_get_target(void);
 
 // REMASTER: HD interface layer.
 int tig_video_ui_hd_scale_get(void);

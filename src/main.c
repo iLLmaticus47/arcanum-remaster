@@ -10,7 +10,6 @@
 
 #include <tig/tig.h>
 
-#include "game/a_name.h"
 #include "game/ai.h"
 #include "game/anim.h"
 #include "game/combat.h"
@@ -319,86 +318,6 @@ int main(int argc, char** argv)
             }
         }
 
-        // REMASTER: World post-processing (remaster.ini `Bloom`, `Atmosphere`,
-        // `Vignette`, overridden by `-bloom:`, `-atmosphere:`, `-vignette:`).
-        init_info.bloom = remaster_config->bloom;
-        {
-            const char* arg = strstr(lpCmdLine, "-bloom:");
-            if (arg != NULL) {
-                init_info.bloom = strncmp(arg + 7, "off", 3) == 0 ? 0.0f : SDL_clamp((float)atof(arg + 7), 0.0f, 1.0f);
-            }
-        }
-        init_info.atmosphere = remaster_config->atmosphere;
-        {
-            const char* arg = strstr(lpCmdLine, "-atmosphere:");
-            if (arg != NULL) {
-                init_info.atmosphere = strncmp(arg + 12, "off", 3) == 0 ? 0.0f : SDL_clamp((float)atof(arg + 12), 0.0f, 1.0f);
-            }
-        }
-        init_info.vignette = remaster_config->vignette;
-        {
-            const char* arg = strstr(lpCmdLine, "-vignette:");
-            if (arg != NULL) {
-                init_info.vignette = strncmp(arg + 10, "off", 3) == 0 ? 0.0f : SDL_clamp((float)atof(arg + 10), 0.0f, 1.0f);
-            }
-        }
-        init_info.relief = remaster_config->relief;
-        {
-            const char* arg = strstr(lpCmdLine, "-relief:");
-            if (arg != NULL) {
-                init_info.relief = strncmp(arg + 8, "off", 3) == 0 ? 0.0f : SDL_clamp((float)atof(arg + 8), 0.0f, 1.0f);
-            }
-        }
-        init_info.water_fx = remaster_config->water_fx;
-        {
-            const char* arg = strstr(lpCmdLine, "-waterfx:");
-            if (arg != NULL) {
-                init_info.water_fx = strncmp(arg + 9, "off", 3) == 0 ? 0.0f : SDL_clamp((float)atof(arg + 9), 0.0f, 1.0f);
-            }
-        }
-        init_info.fog_fx = remaster_config->fog_fx;
-        {
-            const char* arg = strstr(lpCmdLine, "-fogfx:");
-            if (arg != NULL) {
-                init_info.fog_fx = strncmp(arg + 7, "off", 3) == 0 ? 0.0f : SDL_clamp((float)atof(arg + 7), 0.0f, 1.0f);
-            }
-        }
-        {
-            RemasterConfig* mcfg = remaster_config_get_mut();
-            if (strstr(lpCmdLine, "-camerazoom:on") != NULL) mcfg->camera_zoom = true;
-            else if (strstr(lpCmdLine, "-camerazoom:off") != NULL) mcfg->camera_zoom = false;
-        }
-
-        // REMASTER: GPU 2x HD world rendering & per-category HD art toggles.
-        init_info.world_hd = remaster_config->world_hd;
-        if (strstr(lpCmdLine, "-worldhd:on") != NULL) {
-            init_info.world_hd = true;
-        } else if (strstr(lpCmdLine, "-worldhd:off") != NULL) {
-            init_info.world_hd = false;
-        }
-        {
-            unsigned int mask = 0;
-            bool tiles = remaster_config->hd_tiles;
-            bool walls = remaster_config->hd_walls;
-            bool scenery = remaster_config->hd_scenery;
-            bool critters = remaster_config->hd_critters;
-
-            if (strstr(lpCmdLine, "-hdtiles:on") != NULL) tiles = true;
-            else if (strstr(lpCmdLine, "-hdtiles:off") != NULL) tiles = false;
-            if (strstr(lpCmdLine, "-hdwalls:on") != NULL) walls = true;
-            else if (strstr(lpCmdLine, "-hdwalls:off") != NULL) walls = false;
-            if (strstr(lpCmdLine, "-hdscenery:on") != NULL) scenery = true;
-            else if (strstr(lpCmdLine, "-hdscenery:off") != NULL) scenery = false;
-            if (strstr(lpCmdLine, "-hdcritters:on") != NULL) critters = true;
-            else if (strstr(lpCmdLine, "-hdcritters:off") != NULL) critters = false;
-
-            if (tiles) mask |= TIG_WORLD_HD_TILES;
-            if (walls) mask |= TIG_WORLD_HD_WALLS;
-            if (scenery) mask |= TIG_WORLD_HD_SCENERY;
-            if (critters) mask |= TIG_WORLD_HD_CRITTERS;
-            init_info.world_hd_mask = mask;
-        }
-
         // REMASTER: HD interface buffers (remaster.ini `UiHD`, `-uihd:on|off`).
         init_info.ui_hd = remaster_config->ui_hd;
         if (strstr(lpCmdLine, "-uihd:on") != NULL) {
@@ -421,18 +340,6 @@ int main(int argc, char** argv)
 
     if (tig_init(&init_info) != TIG_OK) {
         return EXIT_SUCCESS; // FIXME: Should be `EXIT_FAILURE`.
-    }
-
-    // REMASTER: Register water tile checker for animated GPU water mask and optional `-zoom:` CLI test switch.
-    tig_video_world_water_checker_set(a_name_tile_is_water);
-    {
-        const char* zarg = strstr(lpCmdLine, "-zoom:");
-        if (zarg != NULL) {
-            float z = (float)atof(zarg + 6);
-            if (z >= 1.0f && z <= 2.0f) {
-                tig_video_world_zoom_set_target(z);
-            }
-        }
     }
 
     screenshotter.key = SDL_SCANCODE_F12;

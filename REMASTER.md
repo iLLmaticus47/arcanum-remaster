@@ -65,50 +65,6 @@ source (32-bit).
   RCAS pass of AMD FSR 1 (MIT license), which restores detail lost to stretching without
   halos. `Sharpen = 0..1` in `remaster.ini` (default 0.6, 0 = off; `-sharpen:` overrides).
   The interface is not sharpened.
-- World post-processing (`Bloom`, `Atmosphere`, `Vignette`, `Relief` in `remaster.ini`;
-  `-bloom:`, `-atmosphere:`, `-vignette:`, `-relief:` override, `0..1` or `off`, smooth GPU
-  filter only):
-  - Real-time 2.5D surface relief (`remaster/shaders/world_normal.frag.hlsl`): derives a
-    multi-scale Scharr normal map, micro-AO cavity factor and specular sheen mask from the
-    world buffer (guarded at fog-of-war borders), enabling per-pixel isometric key relief,
-    dynamic 2.5D point-light bump shading and Blinn-Phong micro-specular glints from
-    `light.c`'s active lights.
-  - Light-aware dual-octave bloom (`remaster/shaders/bloom_extract.frag.hlsl`,
-    `bloom_blur.frag.hlsl`): combines a Karis-weighted bright pass with the engine's active
-    point light list from `light.c` (gas lamps, torches, fires, spells, follower lights) in
-    half/quarter/eighth-resolution 16-bit float targets, masked so unexplored black areas
-    never receive glow bleed.
-  - World upscale & grading (`remaster/shaders/world_post.frag.hlsl`): directional
-    anisotropic upscaling (AMD FSR 1 EASU-style 12-tap elliptic Lanczos with strict
-    anti-ringing for smooth 2:1 isometric edges), FSR 1 RCAS sharpening, 2.5D relief &
-    micro-AO lighting, linear-space bloom with soft highlight roll-off, subtle steampunk
-    color grading (shadow-preserving contrast, smart vibrance, cool-shadow/warm-highlight
-    split-tone), gentle zoom-aware viewport vignette, and triangular-PDF dithering to
-    eliminate 8-bit banding. The interface layer stays untouched.
-  - Animated water (`WaterFX`, `-waterfx:0..1|off`, default `0.65`): engine-driven GPU
-    alpha mask (`a_name_tile_is_water` checking `TILE_SOUND_WATER` on both primary and
-    edge tile materials; opaque walls, bridges, docks and wading characters automatically
-    mask out) driving subtle multi-wave ripples, caustic webs, and dynamic reflections of
-    nearby lights strictly on water surfaces.
-  - Victorian fog & dungeon dust (`FogFX`, `-fogfx:0..1|off`, default `0.45`): slow
-    drifting 3-octave mist (cool silver outdoors, warm dusty haze underground) with
-    soft volumetric scattering and light-catching dust motes around active point lights,
-    strictly masked off pitch-black unexplored fog-of-war.
-- Smooth mouse-wheel camera zoom (`CameraZoom = on|off`, `-camerazoom:on|off`, default `on`,
-  plus `-zoom:1..2` test switch): scrolling the mouse wheel over the isometric world
-  smoothly zooms `1.0x` to `2.0x` with exponential damping while keeping the UI layer fixed;
-  `tig_window_screen_to_world` applies the exact inverse transform so clicking, hovering,
-  looting and targeting stay pixel-accurate at any zoom level. Wheel events over the bottom
-  message log, inventory, logbook, town map or other UI windows continue to scroll those UI
-  elements normally.
-- In-game graphics controls (`Options > Video`, `options_ui.c`): expanded with a 4-page
-  `Video Page` switcher (`General 1/4`, `Effects 2/4`, `HD Pack 3/4`, `Camera 4/4`) giving
-  direct live toggles and 0–10 sliders for `Graphics Mode` (`Custom` / `Remaster` /
-  `Original` one-click preset), `World HD (2x)`, `Bloom`, `Atmosphere`, `2.5D Relief`,
-  `Vignette`, `Animated Water`, `Victorian Fog`, `World Sharpen`, individual HD categories
-  (`HD Ground Tiles`, `HD Walls`, `HD Scenery`, `HD Critters`, `HD Portraits`), `WASD
-  Movement`, and `Mouse Zoom`. Every change applies live immediately and saves to
-  `remaster.ini` (`remaster_config_save`).
 - HD interface (`UiHD = on` in `remaster.ini`, `-uihd:on|off`): interface windows are drawn
   into buffers twice their size. Art blitted plainly into them is taken from
   `hd\<art path>_f<frame>.bmp` when present (32-bit with alpha, exactly 2x), otherwise the
@@ -117,29 +73,6 @@ source (32-bit).
   local, never publish it. Interface text is drawn sharply at the HD size from the game's
   own bitmap fonts (each glyph enlarged with Catmull-Rom and re-sharpened), so letters keep
   their shape without enlarged pixels.
-- GPU 2x HD world renderer & HD portraits (`WorldHD`, `HdTiles`, `HdWalls`, `HdScenery`,
-  `HdCritters`, `HdPortraits` in `remaster.ini`, all `on` by default and individually
-  toggleable via `-worldhd:`, `-hdtiles:`, `-hdwalls:`, `-hdscenery:`, `-hdcritters:`,
-  `-hdportraits:`):
-  - Mirrors isometric world draws (`tig_art_blit`, `tig_window_fill`, `tig_window_scroll`,
-    `tig_window_copy`, `tig_window_blit`) onto a 2x GPU render target (`2560x1440` at 720p
-    world) in VRAM (`video.c`), feeding directly into `world_post.frag.hlsl` with automatic
-    4-tap Rotated-Grid Supersampling (RGSS) when downsampling to the output resolution.
-  - Loads optional 2x RGBA PNGs from `hd\<art path>_f<frame>.png` (or `_r<rot>_f<frame>.png`)
-    into an 8192-slot VRAM texture cache (512 MB VRAM budget, 0 CPU RAM) using SDL3's built-in
-    `SDL_LoadPNG`, falling back seamlessly to decoded 1x `.ART` frames whenever an HD texture
-    is absent or its category toggle is off.
-  - Preserves exact per-corner Gouraud lighting (`COLOR_LERP`), horizontal color arrays
-    (`COLOR_ARRAY`), ambient indoor/outdoor tinting, additive/multiplicative blending,
-    hardware subtractive shadows (`TIG_ART_BLT_BLEND_SUB` via `REV_SUBTRACT`), source-red
-    alpha masks (`TIG_ART_BLT_BLEND_ALPHA_SRC` for cobwebs/decals), and replaces the 2001
-    50% checkerboard wall cutaway dither (`ALPHA_STIPPLE_S|D`) with smooth 45% alpha.
-  - `HdPortraits` loads optional 2x portraits from `hd\portrait\<name>.png` (`portrait.c`).
-  - `remaster/tools/Build-HdWorld.ps1` builds local 2x HD packs from your own `.dat` archives
-    on the GPU with `realesrgan-ncnn-vulkan` (supporting `ultrasharp-4x`, `high-fidelity-4x`,
-    `remacri-4x`, etc.), 4-pass RGB border dilation, 32px-aligned padding for zero-error
-    tiled Vulkan inference, and anti-aliased alpha mask restoration. Keep generated `hd\`
-    files local only — never commit or distribute game artwork.
 - Larger dialogue text: the dialogue options and the speech above characters are drawn
   `TextScale` times larger (`remaster.ini`, default 1.5, 1 = original), sharply from the
   game's own fonts. Clicking and highlighting the options follow the larger box.

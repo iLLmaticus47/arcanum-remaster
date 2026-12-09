@@ -135,10 +135,6 @@ void tig_window_screen_size(int* width_ptr, int* height_ptr);
 // world pixels. Identity when layered rendering is off.
 void tig_window_screen_to_world(int* x_ptr, int* y_ptr);
 
-// REMASTER: Blits an HD surface (e.g. 2x portrait) directly into a window's
-// HD buffer (or scaled into its normal buffer when UiHD is off).
-int tig_window_blit_hd_surface(tig_window_handle_t window_handle, SDL_Surface* hd_surf, const TigRect* dst_rect);
-
 #ifdef __cplusplus
 }
 #endif

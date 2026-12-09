@@ -28,31 +28,9 @@ typedef struct RemasterConfig {
 
     // How many times larger the dialogue options are drawn (1 = original).
     float text_scale;
-
-    // World post-processing (GPU smooth filter only, 0 = off .. 1 = strongest).
-    float bloom;
-    float atmosphere;
-    float vignette;
-    float relief;
-    float water_fx;
-    float fog_fx;
-
-    // Smooth mouse-wheel camera zoom in the isometric world.
-    bool camera_zoom;
-
-    // Opt-in HD texture packs (loaded from local `hd\` folder when present).
-    bool world_hd;
-    bool hd_tiles;
-    bool hd_walls;
-    bool hd_scenery;
-    bool hd_critters;
-    bool hd_portraits;
 } RemasterConfig;
 
 void remaster_config_load(void);
-void remaster_config_save(void);
 const RemasterConfig* remaster_config_get(void);
-RemasterConfig* remaster_config_get_mut(void);
-void remaster_config_apply_live(void);
 
 #endif /* GAME_REMASTER_CONFIG_H_ */

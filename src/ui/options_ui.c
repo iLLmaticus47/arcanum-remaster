@@ -7,7 +7,6 @@
 #include "game/mes.h"
 #include "game/obj.h"
 #include "game/player.h"
-#include "game/remaster_config.h"
 #include "game/skill.h"
 #include "game/tf.h"
 #include "ui/cyclic_ui.h"
@@ -16,7 +15,6 @@
 #include "ui/wasd_move.h"
 
 #define MAX_CONTROLS 8
-#define OPTIONS_UI_VIDEO_PAGE_COUNT 4
 
 typedef void (*OptionsUiControlValueGetter)(int* value_ptr, bool* enabled_ptr);
 typedef void (*OptionsUiControlValueSetter)(int value);
@@ -73,48 +71,9 @@ static void options_ui_interface_theme_get(int* value_ptr, bool* enabled_ptr);
 static void options_ui_interface_theme_set(int value);
 static void options_ui_wasd_movement_get(int* value_ptr, bool* enabled_ptr);
 static void options_ui_wasd_movement_set(int value);
-static void options_ui_video_page_get(int* value_ptr, bool* enabled_ptr);
-static void options_ui_video_page_set(int value);
-static void options_ui_gfx_preset_get(int* value_ptr, bool* enabled_ptr);
-static void options_ui_gfx_preset_set(int value);
-static void options_ui_bloom_get(int* value_ptr, bool* enabled_ptr);
-static void options_ui_bloom_set(int value);
-static void options_ui_atmosphere_get(int* value_ptr, bool* enabled_ptr);
-static void options_ui_atmosphere_set(int value);
-static void options_ui_relief_get(int* value_ptr, bool* enabled_ptr);
-static void options_ui_relief_set(int value);
-static void options_ui_vignette_get(int* value_ptr, bool* enabled_ptr);
-static void options_ui_vignette_set(int value);
-static void options_ui_water_fx_get(int* value_ptr, bool* enabled_ptr);
-static void options_ui_water_fx_set(int value);
-static void options_ui_fog_fx_get(int* value_ptr, bool* enabled_ptr);
-static void options_ui_fog_fx_set(int value);
-static void options_ui_world_hd_get(int* value_ptr, bool* enabled_ptr);
-static void options_ui_world_hd_set(int value);
-static void options_ui_hd_tiles_get(int* value_ptr, bool* enabled_ptr);
-static void options_ui_hd_tiles_set(int value);
-static void options_ui_hd_walls_get(int* value_ptr, bool* enabled_ptr);
-static void options_ui_hd_walls_set(int value);
-static void options_ui_hd_scenery_get(int* value_ptr, bool* enabled_ptr);
-static void options_ui_hd_scenery_set(int value);
-static void options_ui_hd_critters_get(int* value_ptr, bool* enabled_ptr);
-static void options_ui_hd_critters_set(int value);
-static void options_ui_hd_portraits_get(int* value_ptr, bool* enabled_ptr);
-static void options_ui_hd_portraits_set(int value);
-static void options_ui_sharpen_get(int* value_ptr, bool* enabled_ptr);
-static void options_ui_sharpen_set(int value);
-static void options_ui_camera_zoom_get(int* value_ptr, bool* enabled_ptr);
-static void options_ui_camera_zoom_set(int value);
 
-// REMASTER: Values of custom cyclic selectors on the Video tab.
+// REMASTER: Values of the "Interface" control.
 static const char* const options_ui_interface_theme_names[] = { "Light", "Dark" };
-static const char* const options_ui_video_page_names[] = { "General 1/4", "Effects 2/4", "HD Pack 3/4", "Camera 4/4" };
-static const char* const options_ui_gfx_preset_names[] = { "Custom", "Remaster", "Original" };
-
-static int options_ui_video_page;
-static OptionsUiTab options_ui_current_tab;
-static tig_window_handle_t options_ui_window_handle = TIG_WINDOW_HANDLE_INVALID;
-static bool options_ui_pending_refresh;
 
 /**
  * 0x5CCD38
@@ -168,7 +127,7 @@ static OptionsUiControlInfo options_ui_tab_controls_meta[OPTIONS_UI_TAB_COUNT][M
         { true, CYCLIC_UI_CONTROL_MESSAGE_FILE, 0, "Combat Taunts", "mes\\OptionsOffOn.mes", options_ui_combat_taunts_get, options_ui_combat_taunts_set },
         { true, CYCLIC_UI_CONTROL_MESSAGE_FILE, 0, "Town Map Labels", "mes\\OptionsOffOn.mes", options_ui_town_map_labels_get, options_ui_town_map_labels_set }, // REMASTER
         { true, CYCLIC_UI_CONTROL_TEXT_ARRAY, 0, "Interface", "", options_ui_interface_theme_get, options_ui_interface_theme_set }, // REMASTER
-        { true, CYCLIC_UI_CONTROL_TEXT_ARRAY, 0, "Video Page", "", options_ui_video_page_get, options_ui_video_page_set }, // REMASTER
+        { true, CYCLIC_UI_CONTROL_MESSAGE_FILE, 0, "WASD Movement", "mes\\OptionsOffOn.mes", options_ui_wasd_movement_get, options_ui_wasd_movement_set }, // REMASTER
     },
     {
         { true, CYCLIC_UI_CONTROL_NUMERIC_BAR, 0, "Effects", "", options_ui_effects_volume_get, options_ui_effects_volume_set },
@@ -179,43 +138,6 @@ static OptionsUiControlInfo options_ui_tab_controls_meta[OPTIONS_UI_TAB_COUNT][M
         { false, 0, 0, "", "", NULL, NULL },
         { false, 0, 0, "", "", NULL, NULL },
         { false, 0, 0, "", "", NULL, NULL },
-    },
-};
-
-// REMASTER: Extra pages on the Video tab (pages 1..3; page 0 uses tab_controls_meta[OPTIONS_UI_TAB_VIDEO]).
-static OptionsUiControlInfo options_ui_video_extra_pages[OPTIONS_UI_VIDEO_PAGE_COUNT - 1][MAX_CONTROLS] = {
-    // Page 2/4: Remaster FX
-    {
-        { true, CYCLIC_UI_CONTROL_TEXT_ARRAY, 0, "Graphics Mode", "", options_ui_gfx_preset_get, options_ui_gfx_preset_set },
-        { true, CYCLIC_UI_CONTROL_NUMERIC_BAR, 0, "Bloom", "", options_ui_bloom_get, options_ui_bloom_set },
-        { true, CYCLIC_UI_CONTROL_NUMERIC_BAR, 0, "Atmosphere", "", options_ui_atmosphere_get, options_ui_atmosphere_set },
-        { true, CYCLIC_UI_CONTROL_NUMERIC_BAR, 0, "2.5D Relief", "", options_ui_relief_get, options_ui_relief_set },
-        { true, CYCLIC_UI_CONTROL_NUMERIC_BAR, 0, "Vignette", "", options_ui_vignette_get, options_ui_vignette_set },
-        { true, CYCLIC_UI_CONTROL_NUMERIC_BAR, 0, "Animated Water", "", options_ui_water_fx_get, options_ui_water_fx_set },
-        { true, CYCLIC_UI_CONTROL_NUMERIC_BAR, 0, "Victorian Fog", "", options_ui_fog_fx_get, options_ui_fog_fx_set },
-        { true, CYCLIC_UI_CONTROL_TEXT_ARRAY, 0, "Video Page", "", options_ui_video_page_get, options_ui_video_page_set },
-    },
-    // Page 3/4: HD Textures
-    {
-        { true, CYCLIC_UI_CONTROL_MESSAGE_FILE, 0, "World HD (2x)", "mes\\OptionsOffOn.mes", options_ui_world_hd_get, options_ui_world_hd_set },
-        { true, CYCLIC_UI_CONTROL_MESSAGE_FILE, 0, "HD Ground Tiles", "mes\\OptionsOffOn.mes", options_ui_hd_tiles_get, options_ui_hd_tiles_set },
-        { true, CYCLIC_UI_CONTROL_MESSAGE_FILE, 0, "HD Walls", "mes\\OptionsOffOn.mes", options_ui_hd_walls_get, options_ui_hd_walls_set },
-        { true, CYCLIC_UI_CONTROL_MESSAGE_FILE, 0, "HD Scenery", "mes\\OptionsOffOn.mes", options_ui_hd_scenery_get, options_ui_hd_scenery_set },
-        { true, CYCLIC_UI_CONTROL_MESSAGE_FILE, 0, "HD Critters", "mes\\OptionsOffOn.mes", options_ui_hd_critters_get, options_ui_hd_critters_set },
-        { true, CYCLIC_UI_CONTROL_MESSAGE_FILE, 0, "HD Portraits", "mes\\OptionsOffOn.mes", options_ui_hd_portraits_get, options_ui_hd_portraits_set },
-        { true, CYCLIC_UI_CONTROL_NUMERIC_BAR, 0, "World Sharpen", "", options_ui_sharpen_get, options_ui_sharpen_set },
-        { true, CYCLIC_UI_CONTROL_TEXT_ARRAY, 0, "Video Page", "", options_ui_video_page_get, options_ui_video_page_set },
-    },
-    // Page 4/4: Camera & Input
-    {
-        { true, CYCLIC_UI_CONTROL_MESSAGE_FILE, 0, "WASD Movement", "mes\\OptionsOffOn.mes", options_ui_wasd_movement_get, options_ui_wasd_movement_set },
-        { true, CYCLIC_UI_CONTROL_MESSAGE_FILE, 0, "Mouse Zoom", "mes\\OptionsOffOn.mes", options_ui_camera_zoom_get, options_ui_camera_zoom_set },
-        { false, 0, 0, "", "", NULL, NULL },
-        { false, 0, 0, "", "", NULL, NULL },
-        { false, 0, 0, "", "", NULL, NULL },
-        { false, 0, 0, "", "", NULL, NULL },
-        { false, 0, 0, "", "", NULL, NULL },
-        { true, CYCLIC_UI_CONTROL_TEXT_ARRAY, 0, "Video Page", "", options_ui_video_page_get, options_ui_video_page_set },
     },
 };
 
@@ -288,19 +210,12 @@ void options_ui_start(OptionsUiTab tab, tig_window_handle_t window_handle, bool 
     }
 
     options_ui_in_play = in_play;
-    options_ui_current_tab = tab;
-    options_ui_window_handle = window_handle;
-    options_ui_pending_refresh = false;
 
     // Load control titles.
     mes_load("mes\\options_ui.mes", &options_ui_mes_file);
 
     for (index = 0; index < MAX_CONTROLS; index++) {
-        if (tab == OPTIONS_UI_TAB_VIDEO && options_ui_video_page > 0 && options_ui_video_page < OPTIONS_UI_VIDEO_PAGE_COUNT) {
-            meta = &(options_ui_video_extra_pages[options_ui_video_page - 1][index]);
-        } else {
-            meta = &(options_ui_tab_controls_meta[tab][index]);
-        }
+        meta = &(options_ui_tab_controls_meta[tab][index]);
         if (!meta->active) {
             continue;
         }
@@ -324,16 +239,10 @@ void options_ui_start(OptionsUiTab tab, tig_window_handle_t window_handle, bool 
             options_ui_modlist_initialized = true;
         }
 
-        // REMASTER: Text array bindings for custom Video controls.
+        // REMASTER: "Interface" picks Light or Dark.
         if (meta->getter == options_ui_interface_theme_get) {
             control_info.text_array = options_ui_interface_theme_names;
             control_info.text_array_size = SDL_arraysize(options_ui_interface_theme_names);
-        } else if (meta->getter == options_ui_video_page_get) {
-            control_info.text_array = options_ui_video_page_names;
-            control_info.text_array_size = SDL_arraysize(options_ui_video_page_names);
-        } else if (meta->getter == options_ui_gfx_preset_get) {
-            control_info.text_array = options_ui_gfx_preset_names;
-            control_info.text_array_size = SDL_arraysize(options_ui_gfx_preset_names);
         }
 
         // Set up control.
@@ -349,8 +258,8 @@ void options_ui_start(OptionsUiTab tab, tig_window_handle_t window_handle, bool 
 
         // REMASTER: Controls added by the remaster are titled here: their
         // slots have no title in options_ui.mes, or an unused one (205 is
-        // "Dynamic Shadows"). All extra Video pages use their own English titles.
-        if (tab == OPTIONS_UI_TAB_VIDEO && (options_ui_video_page > 0 || index >= 5)) {
+        // "Dynamic Shadows").
+        if (tab == OPTIONS_UI_TAB_VIDEO && index >= 5) {
             control_info.title = meta->debug_name;
         }
 
@@ -458,16 +367,8 @@ void options_ui_close(void)
  */
 bool options_ui_handle_button_pressed(tig_button_handle_t button_handle)
 {
-    bool handled = cyclic_ui_handle_button_pressed(button_handle);
-
-    // REMASTER: Deferred page/preset rebuild so the cyclic control that fired
-    // the callback is not destroyed while `cycle_left`/`cycle_right` still uses it.
-    if (options_ui_pending_refresh && options_ui_started && options_ui_window_handle != TIG_WINDOW_HANDLE_INVALID) {
-        options_ui_pending_refresh = false;
-        options_ui_start(options_ui_current_tab, options_ui_window_handle, options_ui_in_play);
-    }
-
-    return handled;
+    // Delegate button handling to the cyclic UI system.
+    return cyclic_ui_handle_button_pressed(button_handle);
 }
 
 /**
@@ -850,270 +751,4 @@ void options_ui_wasd_movement_get(int* value_ptr, bool* enabled_ptr)
 void options_ui_wasd_movement_set(int value)
 {
     settings_set_value(&settings, WASD_MOVE_ENABLED_KEY, value ? 1 : 0);
-}
-
-// REMASTER: Apply live graphics changes, persist `remaster.ini`, and refresh world if in-game.
-static void options_ui_remaster_commit(bool redraw_world)
-{
-    remaster_config_apply_live();
-    remaster_config_save();
-    if (redraw_world && options_ui_in_play) {
-        gamelib_redraw();
-    }
-}
-
-static int options_ui_float_to_bar(float v)
-{
-    int b = (int)(v * 10.0f + 0.5f);
-    return SDL_clamp(b, 0, 10);
-}
-
-static float options_ui_bar_to_float(int v)
-{
-    return SDL_clamp((float)v * 0.1f, 0.0f, 1.0f);
-}
-
-void options_ui_video_page_get(int* value_ptr, bool* enabled_ptr)
-{
-    *value_ptr = options_ui_video_page;
-    *enabled_ptr = true;
-}
-
-void options_ui_video_page_set(int value)
-{
-    if (value < 0 || value >= OPTIONS_UI_VIDEO_PAGE_COUNT) {
-        value = 0;
-    }
-    options_ui_video_page = value;
-    options_ui_pending_refresh = true;
-}
-
-void options_ui_gfx_preset_get(int* value_ptr, bool* enabled_ptr)
-{
-    const RemasterConfig* cfg = remaster_config_get();
-    bool all_off = !cfg->world_hd && !cfg->hd_portraits
-        && cfg->bloom <= 0.001f && cfg->atmosphere <= 0.001f
-        && cfg->relief <= 0.001f && cfg->vignette <= 0.001f
-        && cfg->water_fx <= 0.001f && cfg->fog_fx <= 0.001f
-        && cfg->sharpen <= 0.001f;
-    bool is_remaster = cfg->world_hd && cfg->hd_tiles && cfg->hd_walls && cfg->hd_scenery
-        && cfg->bloom >= 0.55f && cfg->atmosphere >= 0.55f && cfg->relief >= 0.65f
-        && cfg->water_fx >= 0.55f && cfg->fog_fx >= 0.35f;
-
-    if (all_off) {
-        *value_ptr = 2; // Original
-    } else if (is_remaster) {
-        *value_ptr = 1; // Remaster
-    } else {
-        *value_ptr = 0; // Custom
-    }
-    *enabled_ptr = true;
-}
-
-void options_ui_gfx_preset_set(int value)
-{
-    RemasterConfig* cfg = remaster_config_get_mut();
-    if (value == 2) {
-        // Original 2001 visuals (all graphical enhancements off).
-        cfg->world_hd = false;
-        cfg->hd_tiles = false;
-        cfg->hd_walls = false;
-        cfg->hd_scenery = false;
-        cfg->hd_critters = false;
-        cfg->hd_portraits = false;
-        cfg->sharpen = 0.0f;
-        cfg->bloom = 0.0f;
-        cfg->atmosphere = 0.0f;
-        cfg->vignette = 0.0f;
-        cfg->relief = 0.0f;
-        cfg->water_fx = 0.0f;
-        cfg->fog_fx = 0.0f;
-        options_ui_remaster_commit(true);
-        options_ui_pending_refresh = true;
-    } else if (value == 1) {
-        // Recommended Remaster visuals (all enhancements enabled).
-        cfg->world_hd = true;
-        cfg->hd_tiles = true;
-        cfg->hd_walls = true;
-        cfg->hd_scenery = true;
-        cfg->hd_critters = true;
-        cfg->hd_portraits = true;
-        cfg->sharpen = 0.60f;
-        cfg->bloom = 0.65f;
-        cfg->atmosphere = 0.65f;
-        cfg->vignette = 0.35f;
-        cfg->relief = 0.75f;
-        cfg->water_fx = 0.65f;
-        cfg->fog_fx = 0.45f;
-        options_ui_remaster_commit(true);
-        options_ui_pending_refresh = true;
-    }
-}
-
-void options_ui_bloom_get(int* value_ptr, bool* enabled_ptr)
-{
-    *value_ptr = options_ui_float_to_bar(remaster_config_get()->bloom);
-    *enabled_ptr = true;
-}
-
-void options_ui_bloom_set(int value)
-{
-    remaster_config_get_mut()->bloom = options_ui_bar_to_float(value);
-    options_ui_remaster_commit(false);
-}
-
-void options_ui_atmosphere_get(int* value_ptr, bool* enabled_ptr)
-{
-    *value_ptr = options_ui_float_to_bar(remaster_config_get()->atmosphere);
-    *enabled_ptr = true;
-}
-
-void options_ui_atmosphere_set(int value)
-{
-    remaster_config_get_mut()->atmosphere = options_ui_bar_to_float(value);
-    options_ui_remaster_commit(false);
-}
-
-void options_ui_relief_get(int* value_ptr, bool* enabled_ptr)
-{
-    *value_ptr = options_ui_float_to_bar(remaster_config_get()->relief);
-    *enabled_ptr = true;
-}
-
-void options_ui_relief_set(int value)
-{
-    remaster_config_get_mut()->relief = options_ui_bar_to_float(value);
-    options_ui_remaster_commit(false);
-}
-
-void options_ui_vignette_get(int* value_ptr, bool* enabled_ptr)
-{
-    *value_ptr = options_ui_float_to_bar(remaster_config_get()->vignette);
-    *enabled_ptr = true;
-}
-
-void options_ui_vignette_set(int value)
-{
-    remaster_config_get_mut()->vignette = options_ui_bar_to_float(value);
-    options_ui_remaster_commit(false);
-}
-
-void options_ui_water_fx_get(int* value_ptr, bool* enabled_ptr)
-{
-    *value_ptr = options_ui_float_to_bar(remaster_config_get()->water_fx);
-    *enabled_ptr = true;
-}
-
-void options_ui_water_fx_set(int value)
-{
-    remaster_config_get_mut()->water_fx = options_ui_bar_to_float(value);
-    options_ui_remaster_commit(true);
-}
-
-void options_ui_fog_fx_get(int* value_ptr, bool* enabled_ptr)
-{
-    *value_ptr = options_ui_float_to_bar(remaster_config_get()->fog_fx);
-    *enabled_ptr = true;
-}
-
-void options_ui_fog_fx_set(int value)
-{
-    remaster_config_get_mut()->fog_fx = options_ui_bar_to_float(value);
-    options_ui_remaster_commit(false);
-}
-
-void options_ui_world_hd_get(int* value_ptr, bool* enabled_ptr)
-{
-    *value_ptr = remaster_config_get()->world_hd ? 1 : 0;
-    *enabled_ptr = true;
-}
-
-void options_ui_world_hd_set(int value)
-{
-    remaster_config_get_mut()->world_hd = (value != 0);
-    options_ui_remaster_commit(true);
-}
-
-void options_ui_hd_tiles_get(int* value_ptr, bool* enabled_ptr)
-{
-    *value_ptr = remaster_config_get()->hd_tiles ? 1 : 0;
-    *enabled_ptr = true;
-}
-
-void options_ui_hd_tiles_set(int value)
-{
-    remaster_config_get_mut()->hd_tiles = (value != 0);
-    options_ui_remaster_commit(true);
-}
-
-void options_ui_hd_walls_get(int* value_ptr, bool* enabled_ptr)
-{
-    *value_ptr = remaster_config_get()->hd_walls ? 1 : 0;
-    *enabled_ptr = true;
-}
-
-void options_ui_hd_walls_set(int value)
-{
-    remaster_config_get_mut()->hd_walls = (value != 0);
-    options_ui_remaster_commit(true);
-}
-
-void options_ui_hd_scenery_get(int* value_ptr, bool* enabled_ptr)
-{
-    *value_ptr = remaster_config_get()->hd_scenery ? 1 : 0;
-    *enabled_ptr = true;
-}
-
-void options_ui_hd_scenery_set(int value)
-{
-    remaster_config_get_mut()->hd_scenery = (value != 0);
-    options_ui_remaster_commit(true);
-}
-
-void options_ui_hd_critters_get(int* value_ptr, bool* enabled_ptr)
-{
-    *value_ptr = remaster_config_get()->hd_critters ? 1 : 0;
-    *enabled_ptr = true;
-}
-
-void options_ui_hd_critters_set(int value)
-{
-    remaster_config_get_mut()->hd_critters = (value != 0);
-    options_ui_remaster_commit(true);
-}
-
-void options_ui_hd_portraits_get(int* value_ptr, bool* enabled_ptr)
-{
-    *value_ptr = remaster_config_get()->hd_portraits ? 1 : 0;
-    *enabled_ptr = true;
-}
-
-void options_ui_hd_portraits_set(int value)
-{
-    remaster_config_get_mut()->hd_portraits = (value != 0);
-    options_ui_remaster_commit(false);
-}
-
-void options_ui_sharpen_get(int* value_ptr, bool* enabled_ptr)
-{
-    *value_ptr = options_ui_float_to_bar(remaster_config_get()->sharpen);
-    *enabled_ptr = true;
-}
-
-void options_ui_sharpen_set(int value)
-{
-    remaster_config_get_mut()->sharpen = options_ui_bar_to_float(value);
-    options_ui_remaster_commit(false);
-}
-
-void options_ui_camera_zoom_get(int* value_ptr, bool* enabled_ptr)
-{
-    *value_ptr = remaster_config_get()->camera_zoom ? 1 : 0;
-    *enabled_ptr = true;
-}
-
-void options_ui_camera_zoom_set(int value)
-{
-    remaster_config_get_mut()->camera_zoom = (value != 0);
-    options_ui_remaster_commit(false);
 }

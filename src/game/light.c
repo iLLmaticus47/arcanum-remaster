@@ -239,7 +239,6 @@ bool light_init(GameInitInfo* init_info)
 // 0x4D8120
 void light_exit(void)
 {
-    tig_video_world_lights_set(NULL, 0, 1.0f, 1.0f, 1.0f); // REMASTER: clear GPU light list
     shadow_exit();
     light_ambient_palettes_exit();
     light_buffers_exit();
@@ -2373,9 +2372,6 @@ void light_render_internal(GameDrawInfo* draw_info)
     int64_t loc;
     int64_t loc_x;
     int64_t loc_y;
-    // REMASTER: Visible point lights collected for the GPU bloom/glow pass.
-    TigVideoWorldLight gpu_lights[TIG_VIDEO_MAX_WORLD_LIGHTS];
-    int gpu_light_count = 0;
 
     tig_video_buffer_fill(lighter_vb, NULL, 0);
     tig_video_buffer_fill(darker_vb, NULL, 0);
@@ -2408,54 +2404,6 @@ void light_render_internal(GameDrawInfo* draw_info)
                     light_get_rect_internal(light, &tmp_rect);
 
                     art_anim_data_loaded = false;
-
-                    // REMASTER: Record visible point lights (lamps, torches, fires,
-                    // spells) for the GPU bloom/glow pass. Indoor/outdoor ambient
-                    // lights and darkness lights are excluded.
-                    if (gpu_light_count < TIG_VIDEO_MAX_WORLD_LIGHTS
-                        && (light->flags & (LF_DARK | LF_INDOOR | LF_OUTDOOR)) == 0
-                        && tmp_rect.width > 0
-                        && tmp_rect.height > 0
-                        && light_iso_content_rect.width > 0
-                        && light_iso_content_rect.height > 0) {
-                        const int margin = 140;
-                        if (tmp_rect.x < light_iso_content_rect.width + margin
-                            && tmp_rect.y < light_iso_content_rect.height + margin
-                            && tmp_rect.x + tmp_rect.width > -margin
-                            && tmp_rect.y + tmp_rect.height > -margin) {
-                            unsigned int center_color = 0;
-                            float lr = (float)light->r / 255.0f;
-                            float lg = (float)light->g / 255.0f;
-                            float lb = (float)light->b / 255.0f;
-
-                            if (!art_anim_data_loaded) {
-                                art_anim_data_loaded = true;
-                                tig_art_anim_data(light->art_id, &art_anim_data);
-                            }
-
-                            if (sub_502E50(light->art_id, tmp_rect.width / 2, tmp_rect.height / 2, &center_color) == TIG_OK
-                                && center_color != art_anim_data.color_key) {
-                                if (light->palette != NULL) {
-                                    center_color = tig_color_mul(center_color, light->tint_color);
-                                }
-                                lr = (float)tig_color_get_red(center_color) / 255.0f;
-                                lg = (float)tig_color_get_green(center_color) / 255.0f;
-                                lb = (float)tig_color_get_blue(center_color) / 255.0f;
-                            }
-
-                            if (lr + lg + lb > 0.08f) {
-                                TigVideoWorldLight* gl = &gpu_lights[gpu_light_count++];
-                                gl->x = ((float)tmp_rect.x + (float)tmp_rect.width * 0.5f) / (float)light_iso_content_rect.width;
-                                gl->y = ((float)tmp_rect.y + (float)tmp_rect.height * 0.5f) / (float)light_iso_content_rect.height;
-                                gl->rx = ((float)tmp_rect.width * 0.5f) / (float)light_iso_content_rect.width;
-                                gl->ry = ((float)tmp_rect.height * 0.5f) / (float)light_iso_content_rect.height;
-                                gl->r = lr;
-                                gl->g = lg;
-                                gl->b = lb;
-                                gl->flicker = (light->flags & LF_ANIMATING) != 0 ? 1.0f : 0.0f;
-                            }
-                        }
-                    }
 
                     rect_node = head;
                     while (rect_node != NULL) {
@@ -2546,13 +2494,6 @@ void light_render_internal(GameDrawInfo* draw_info)
     }
 
     light_buffers_unlock();
-
-    // REMASTER: Publish visible point lights and outdoor ambient color to the GPU renderer.
-    tig_video_world_lights_set(gpu_lights,
-        gpu_light_count,
-        (float)tig_color_get_red(outdoor_color) / 255.0f,
-        (float)tig_color_get_green(outdoor_color) / 255.0f,
-        (float)tig_color_get_blue(outdoor_color) / 255.0f);
 }
 
 // 0x4DF1D0

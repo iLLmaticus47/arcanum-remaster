@@ -536,10 +536,6 @@ void sub_505000(tig_art_id_t art_id, TigPalette* src_palette, TigPalette* dst_pa
 void tig_art_cache_set_video_memory_fullness(int fullness);
 tig_art_id_t tig_art_id_reset(tig_art_id_t art_id);
 
-// REMASTER: WorldHD GPU renderer helpers.
-SDL_Surface* tig_art_decode_rgba(tig_art_id_t art_id, TigPalette* override_palette, bool original_palette, int* out_w, int* out_h);
-tig_color_t tig_art_ambient_tint_get(tig_art_id_t art_id);
-
 #ifdef __cplusplus
 }
 #endif

@@ -23,8 +23,6 @@ bool a_name_tile_is_slippery(tig_art_id_t aid);
 bool a_name_tile_is_natural(tig_art_id_t aid);
 bool a_name_tile_is_soundproof(tig_art_id_t aid);
 int a_name_tile_sound(tig_art_id_t aid);
-// REMASTER: Returns true when `aid` is a tile whose primary material is water.
-bool a_name_tile_is_water(tig_art_id_t aid);
 void sub_4EBC40(void);
 int sub_4EBEF0(int a1, int a2, int a3, int a4, int a5, int a6);
 bool a_name_item_init(void);
