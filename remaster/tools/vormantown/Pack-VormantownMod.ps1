@@ -1,15 +1,16 @@
 <#
 .SYNOPSIS
-  Packs the converted Vormantown files into one Arcanum module patch archive.
+  Packs the converted module files (Vormantown, and Dusty Dunes through
+  remaster\tools\modules\Build-ModulesMod.ps1) into one Arcanum patch archive.
 
 .DESCRIPTION
   Puts together, in the game's DAT format:
-    * what Convert-VormantownData.ps1 wrote (scripts, dialogues, message files,
+    * what the data converters wrote (scripts, dialogues, message files,
       slides), from -ConvertedDir;
-    * the converted map written by `-vtconvert` (map files, *.mob, *.sec), from
-      -MapDir, stored as maps\vormantown\...;
-    * the town map images, copied still compressed from the user's own
-      Vormantown.dat (they need no conversion).
+    * each converted map written by `-vtconvert` (map files, *.mob, *.sec), from
+      -MapDir, stored as maps\<-MapName>\... (default vormantown);
+    * the town map images, copied still compressed from the user's own module
+      archives (-TownmapModule, default Vormantown; they need no conversion).
 
   The archive is meant to be installed as modules\Arcanum.PATCH<n>. The engine
   adds Arcanum.dat, then PATCH0..PATCH9 (a later one wins), then the loose
@@ -39,9 +40,13 @@
 param(
     [Parameter(Mandatory)] [string] $GameDir,
     [Parameter(Mandatory)] [string] $ConvertedDir,
-    [Parameter(Mandatory)] [string] $MapDir,
+    # One or more converted maps (-vtconvert output) and the names they are
+    # stored under (maps\<name>\...), in the same order.
+    [Parameter(Mandatory)] [string[]] $MapDir,
     [Parameter(Mandatory)] [string] $Out,
-    [string] $MapName = "vormantown"
+    [string[]] $MapName = @("vormantown"),
+    # Modules whose town map images go in, as stored in <module>.dat/.PATCH<n>.
+    [string[]] $TownmapModule = @("Vormantown")
 )
 
 $ErrorActionPreference = 'Stop'
@@ -188,7 +193,8 @@ public class ArcanumDatWriter
 
 $GameDir = [IO.Path]::GetFullPath($GameDir)
 $ConvertedDir = [IO.Path]::GetFullPath($ConvertedDir)
-$MapDir = [IO.Path]::GetFullPath($MapDir)
+$MapDir = @($MapDir | ForEach-Object { [IO.Path]::GetFullPath($_) })
+if ($MapDir.Count -ne $MapName.Count) { throw "Give one -MapName for each -MapDir" }
 $Out = [IO.Path]::GetFullPath($Out)
 $moduleDir = Join-Path $GameDir "modules"
 
@@ -214,17 +220,28 @@ foreach ($f in Get-ChildItem $ConvertedDir -Recurse -File) {
 "converted: $($w.Count) files"
 
 $n = $w.Count
-Add-Folder $MapDir "maps\$MapName\"
+for ($i = 0; $i -lt $MapDir.Count; $i++) {
+    Add-Folder $MapDir[$i] "maps\$($MapName[$i])\"
+    if (-not ($sources.Keys | Where-Object { $_ -like "maps\$($MapName[$i])\*.mob" })) { throw "No .mob files in $($MapDir[$i])" }
+}
 "map: $($w.Count - $n) files"
-if (-not ($sources.Keys | Where-Object { $_ -like "maps\$MapName\*.mob" })) { throw "No .mob files in $MapDir" }
 
-# Town map images, as stored in Vormantown.dat (a later archive wins).
-$vtArchives = @(Get-ChildItem $moduleDir -File | Where-Object { $_.Name -match '^Vormantown\.(dat|PATCH\d+)$' } | Sort-Object Name | ForEach-Object FullName)
-if ($vtArchives.Count -eq 0) { throw "Vormantown.dat not found in $moduleDir" }
+
+# Town map images, as stored in each module's archives (a later archive of the
+# same module wins; two modules must not share a town map folder).
 $townmaps = @{}
-foreach ($a in $vtArchives) {
-    foreach ($e in [ArcanumHd]::ListDat($a)) {
-        if ($e.Size -gt 0 -and $e.Name -match '^townmap\\[^\\]+\\') { $townmaps[$e.Name.ToLowerInvariant()] = $e }
+foreach ($module in $TownmapModule) {
+    $archives = @(Get-ChildItem $moduleDir -File | Where-Object { $_.Name -match ('^' + [regex]::Escape($module) + '\.(dat|PATCH\d+)$') } | Sort-Object Name | ForEach-Object FullName)
+    if ($archives.Count -eq 0) { throw "$module.dat not found in $moduleDir" }
+    $mine = @{}
+    foreach ($a in $archives) {
+        foreach ($e in [ArcanumHd]::ListDat($a)) {
+            if ($e.Size -gt 0 -and $e.Name -match '^townmap\\[^\\]+\\') { $mine[$e.Name.ToLowerInvariant()] = $e }
+        }
+    }
+    foreach ($k in $mine.Keys) {
+        if ($townmaps.ContainsKey($k)) { throw "$module and another module both have $k" }
+        $townmaps[$k] = $mine[$k]
     }
 }
 foreach ($e in $townmaps.Values) { $w.AddRaw($e.Name, $e.Archive, $e.Base + $e.Offset, $e.Flags, $e.Size, $e.CompressedSize) }

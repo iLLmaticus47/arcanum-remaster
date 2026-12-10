@@ -146,6 +146,7 @@ static void vtdump_object(FILE* out, VtDumpObject* entry)
 
         vtdump_int(out, obj, proto, "faction", OBJ_F_NPC_FACTION);
         vtdump_int(out, obj, proto, "origin", OBJ_F_NPC_ORIGIN);
+        vtdump_int(out, obj, proto, "ai", OBJ_F_NPC_AI_DATA);
         fprintf(out, "\tlevel=%d\tkos=%d\tstr=%d\twp=%d",
             stat_base_get(obj, STAT_LEVEL),
             (obj_field_int32_get(obj, OBJ_F_NPC_FLAGS) & ONF_KOS) != 0,
@@ -166,6 +167,8 @@ static void vtdump_object(FILE* out, VtDumpObject* entry)
 // Where the parts of a sector file that the converter rewrites are.
 typedef struct VtSectorInfo {
     int townmap_pos; // -1 if the file has no townmap field
+    int tile_scripts_pos; // -1 if the file has no tile scripts
+    int sector_script_pos; // -1 if the file has no sector script
     int townmap;
     int objects_pos;
     int objects_first; // index into vtdump_objects
@@ -196,6 +199,8 @@ static bool vtdump_sector(FILE* out, const char* path, int64_t sector_id, VtSect
     sector_block_list_init(&(sector->blocks));
 
     info->townmap_pos = -1;
+    info->tile_scripts_pos = -1;
+    info->sector_script_pos = -1;
     info->townmap = 0;
     info->objects_pos = 0;
     info->objects_first = vtdump_objects_count;
@@ -221,10 +226,14 @@ static bool vtdump_sector(FILE* out, const char* path, int64_t sector_id, VtSect
         }
 
         if (placeholder != 0xAA0000) {
+            info->tile_scripts_pos = tig_file_ftell(stream);
             if (!tile_script_list_load(&(sector->tile_scripts), stream)) {
                 break;
             }
 
+            if (placeholder >= 0xAA0002) {
+                info->sector_script_pos = tig_file_ftell(stream);
+            }
             if (placeholder >= 0xAA0002
                 && !sector_script_list_load(&(sector->sector_scripts), stream)) {
                 break;
@@ -389,47 +398,163 @@ bool remaster_vtdump(const char* map_dir)
 }
 
 // -----------------------------------------------------------------------------
-// REMASTER: `-vtconvert:<src map dir>:<dst map dir>` rewrites a module map for
-// use inside the Arcanum campaign. Objects and sectors are read exactly as
-// `-vtdump` does, the numbers that would collide with Arcanum's are moved to
-// free ranges, and the result is written to `.\vtconvert\maps\<dst map dir>`
-// (game folder). Everything else in the files is copied unchanged: objects go
-// back through `obj_write` in the id form they were read in, and the parts of
-// a sector file before its objects are copied byte for byte.
+// REMASTER: `-vtconvert:<src map dir>:<dst map dir>[:<remap file>]` rewrites a
+// module map for use inside the Arcanum campaign. Objects and sectors are read
+// exactly as `-vtdump` does, the numbers that would collide with Arcanum's are
+// moved to free ranges, and the result is written to
+// `.\vtconvert\maps\<dst map dir>` (game folder). Everything else in the files
+// is copied unchanged: objects go back through `obj_write` in the id form they
+// were read in, and the parts of a sector file before its objects are copied
+// byte for byte, except for the numbers moved.
 //
-// Renumbering (Vormantown -> Arcanum), see REMASTER.md:
-//   descriptions 30000-30039 -> 31800-31839 (gamedesc.mes)
-//   keys         2-3         -> 69-70       (gamekey.mes)
-//   book text    1000-1021   -> 1700-1721   (gamebook.mes)
-//   townmaps     1-11        -> 145-155     (townmap.mes)
-// Scripts, dialogs and message files are converted by
-// remaster/tools/vormantown (they are plain data files).
+// The remap file (a plain file in the game folder) has one rule per line:
+//   <kind> <first> <last> <delta> [<written subtype>]
+// with `#` starting a comment. Kinds:
+//   desc     descriptions (gamedesc.mes): OBJ_F_DESCRIPTION and the item and
+//            critter "unknown" descriptions
+//   key      key ids (gamekey.mes): portals, containers, keys
+//   written  written text start/end lines (gamebook.mes, gamenote.mes, ...);
+//            with a subtype (0 book, 1 note, 2 newspaper, ...) only that kind
+//   townmap  sector town maps (townmap.mes)
+//   script   script numbers: object scripts, tile scripts, sector scripts
+//   ai       NPC AI packets (gameai.mes)
+//   map      critter teleport maps (maplist.mes)
+// Without a remap file the Vormantown rules apply (see REMASTER.md):
+//   descriptions 30000-30039 -> 31800-31839, keys 2-3 -> 69-70,
+//   book text 1000-1021 -> 1700-1721, townmaps 1-11 -> 145-155.
+// Scripts, dialogs and message files are converted by remaster/tools/modules
+// (they are plain data files).
 // -----------------------------------------------------------------------------
 
+typedef enum VtRemapKind {
+    VT_REMAP_DESC,
+    VT_REMAP_KEY,
+    VT_REMAP_WRITTEN,
+    VT_REMAP_TOWNMAP,
+    VT_REMAP_SCRIPT,
+    VT_REMAP_AI,
+    VT_REMAP_MAP,
+    VT_REMAP_KIND_COUNT,
+} VtRemapKind;
+
+static const char* vtconvert_kind_names[VT_REMAP_KIND_COUNT] = {
+    "desc",
+    "key",
+    "written",
+    "townmap",
+    "script",
+    "ai",
+    "map",
+};
+
 typedef struct VtRemap {
+    VtRemapKind kind;
     int first;
     int last;
     int delta;
+    int subtype; // written subtype, -1 for any
 } VtRemap;
 
-static const VtRemap vtconvert_desc = { 30000, 30039, 1800 };
-static const VtRemap vtconvert_key = { 2, 3, 67 };
-static const VtRemap vtconvert_book = { 1000, 1021, 700 };
-static const VtRemap vtconvert_townmap = { 1, 11, 144 };
+#define VT_REMAP_MAX 64
 
+static const VtRemap vtconvert_vormantown[] = {
+    { VT_REMAP_DESC, 30000, 30039, 1800, -1 },
+    { VT_REMAP_KEY, 2, 3, 67, -1 },
+    { VT_REMAP_WRITTEN, 1000, 1021, 700, -1 },
+    { VT_REMAP_TOWNMAP, 1, 11, 144, -1 },
+};
+
+static VtRemap vtconvert_rules[VT_REMAP_MAX];
+static int vtconvert_rules_count;
 static int vtconvert_changes;
+static int vtconvert_kind_changes[VT_REMAP_KIND_COUNT];
 
-static int vtconvert_remap(const VtRemap* remap, int value)
+static bool vtconvert_load_rules(const char* path)
 {
-    if (value >= remap->first && value <= remap->last) {
-        return value + remap->delta;
+    FILE* stream;
+    char line[256];
+    int line_num = 0;
+
+    vtconvert_rules_count = 0;
+
+    if (path == NULL) {
+        memcpy(vtconvert_rules, vtconvert_vormantown, sizeof(vtconvert_vormantown));
+        vtconvert_rules_count = (int)(sizeof(vtconvert_vormantown) / sizeof(vtconvert_vormantown[0]));
+        return true;
     }
+
+    stream = fopen(path, "r");
+    if (stream == NULL) {
+        tig_debug_printf("vtconvert: cannot open remap file %s\n", path);
+        return false;
+    }
+
+    while (fgets(line, sizeof(line), stream) != NULL) {
+        char kind_name[32];
+        VtRemap rule;
+        char* hash;
+        int fields;
+        int kind;
+
+        line_num++;
+        hash = strchr(line, '#');
+        if (hash != NULL) {
+            *hash = '\0';
+        }
+
+        rule.subtype = -1;
+        fields = sscanf(line, "%31s %d %d %d %d", kind_name, &(rule.first), &(rule.last), &(rule.delta), &(rule.subtype));
+        if (fields <= 0) {
+            continue;
+        }
+
+        for (kind = 0; kind < VT_REMAP_KIND_COUNT; kind++) {
+            if (strcmp(kind_name, vtconvert_kind_names[kind]) == 0) {
+                break;
+            }
+        }
+
+        if (fields < 4 || kind == VT_REMAP_KIND_COUNT || rule.first > rule.last || vtconvert_rules_count == VT_REMAP_MAX) {
+            tig_debug_printf("vtconvert: %s line %d is not a rule\n", path, line_num);
+            fclose(stream);
+            return false;
+        }
+
+        rule.kind = (VtRemapKind)kind;
+        vtconvert_rules[vtconvert_rules_count++] = rule;
+        tig_debug_printf("vtconvert: %s %d-%d -> %d-%d%s\n",
+            kind_name,
+            rule.first,
+            rule.last,
+            rule.first + rule.delta,
+            rule.last + rule.delta,
+            rule.subtype >= 0 ? " (one written subtype)" : "");
+    }
+
+    fclose(stream);
+    return true;
+}
+
+static int vtconvert_remap(VtRemapKind kind, int value, int subtype)
+{
+    int idx;
+
+    for (idx = 0; idx < vtconvert_rules_count; idx++) {
+        const VtRemap* rule = &(vtconvert_rules[idx]);
+        if (rule->kind == kind
+            && value >= rule->first
+            && value <= rule->last
+            && (rule->subtype < 0 || rule->subtype == subtype)) {
+            return value + rule->delta;
+        }
+    }
+
     return value;
 }
 
 // Only values the object sets itself are moved: a value inherited from an
 // Arcanum prototype already means the same thing in Arcanum.
-static void vtconvert_field(int64_t obj, int64_t proto, int fld, const VtRemap* remap)
+static void vtconvert_field(int64_t obj, int64_t proto, int fld, VtRemapKind kind, int subtype)
 {
     int value = obj_field_int32_get(obj, fld);
     int new_value;
@@ -438,10 +563,34 @@ static void vtconvert_field(int64_t obj, int64_t proto, int fld, const VtRemap* 
         return;
     }
 
-    new_value = vtconvert_remap(remap, value);
+    new_value = vtconvert_remap(kind, value, subtype);
     if (new_value != value) {
         obj_field_int32_set(obj, fld, new_value);
         vtconvert_changes++;
+        vtconvert_kind_changes[kind]++;
+    }
+}
+
+// Object scripts are moved whether or not the prototype has the same one:
+// the module's script numbers mean nothing in Arcanum.
+static void vtconvert_scripts(int64_t obj)
+{
+    int cnt;
+    int idx;
+
+    cnt = obj_arrayfield_length_get(obj, OBJ_F_SCRIPTS_IDX);
+    for (idx = 0; cnt > 0 && idx <= SAP_CRITICAL_MISS; idx++) {
+        Script scr;
+        int num;
+
+        obj_arrayfield_script_get(obj, OBJ_F_SCRIPTS_IDX, idx, &scr);
+        num = vtconvert_remap(VT_REMAP_SCRIPT, scr.num, -1);
+        if (scr.num != 0 && num != scr.num) {
+            scr.num = num;
+            obj_arrayfield_script_set(obj, OBJ_F_SCRIPTS_IDX, idx, &scr);
+            vtconvert_changes++;
+            vtconvert_kind_changes[VT_REMAP_SCRIPT]++;
+        }
     }
 }
 
@@ -450,32 +599,41 @@ static void vtconvert_object(int64_t obj)
     int64_t proto = obj_field_handle_get(obj, OBJ_F_PROTOTYPE_HANDLE);
     int type = obj_field_int32_get(obj, OBJ_F_TYPE);
 
-    vtconvert_field(obj, proto, OBJ_F_DESCRIPTION, &vtconvert_desc);
+    vtconvert_field(obj, proto, OBJ_F_DESCRIPTION, VT_REMAP_DESC, -1);
+    vtconvert_scripts(obj);
 
     if (obj_type_is_item(type)) {
-        vtconvert_field(obj, proto, OBJ_F_ITEM_DESCRIPTION_UNKNOWN, &vtconvert_desc);
+        vtconvert_field(obj, proto, OBJ_F_ITEM_DESCRIPTION_UNKNOWN, VT_REMAP_DESC, -1);
     }
 
     if (obj_type_is_critter(type)) {
-        vtconvert_field(obj, proto, OBJ_F_CRITTER_DESCRIPTION_UNKNOWN, &vtconvert_desc);
+        vtconvert_field(obj, proto, OBJ_F_CRITTER_DESCRIPTION_UNKNOWN, VT_REMAP_DESC, -1);
+        vtconvert_field(obj, proto, OBJ_F_CRITTER_TELEPORT_MAP, VT_REMAP_MAP, -1);
+    }
+
+    if (type == OBJ_TYPE_NPC) {
+        vtconvert_field(obj, proto, OBJ_F_NPC_AI_DATA, VT_REMAP_AI, -1);
     }
 
     switch (type) {
     case OBJ_TYPE_PORTAL:
-        vtconvert_field(obj, proto, OBJ_F_PORTAL_KEY_ID, &vtconvert_key);
+        vtconvert_field(obj, proto, OBJ_F_PORTAL_KEY_ID, VT_REMAP_KEY, -1);
         break;
     case OBJ_TYPE_CONTAINER:
-        vtconvert_field(obj, proto, OBJ_F_CONTAINER_KEY_ID, &vtconvert_key);
+        vtconvert_field(obj, proto, OBJ_F_CONTAINER_KEY_ID, VT_REMAP_KEY, -1);
         break;
     case OBJ_TYPE_KEY:
-        vtconvert_field(obj, proto, OBJ_F_KEY_KEY_ID, &vtconvert_key);
+        vtconvert_field(obj, proto, OBJ_F_KEY_KEY_ID, VT_REMAP_KEY, -1);
         break;
-    case OBJ_TYPE_WRITTEN:
-        vtconvert_field(obj, proto, OBJ_F_WRITTEN_TEXT_START_LINE, &vtconvert_book);
-        vtconvert_field(obj, proto, OBJ_F_WRITTEN_TEXT_END_LINE, &vtconvert_book);
+    case OBJ_TYPE_WRITTEN: {
+        int subtype = obj_field_int32_get(obj, OBJ_F_WRITTEN_SUBTYPE);
+        vtconvert_field(obj, proto, OBJ_F_WRITTEN_TEXT_START_LINE, VT_REMAP_WRITTEN, subtype);
+        vtconvert_field(obj, proto, OBJ_F_WRITTEN_TEXT_END_LINE, VT_REMAP_WRITTEN, subtype);
         break;
     }
+    }
 }
+
 
 static bool vtconvert_copy_file(const char* src, const char* dst)
 {
@@ -527,12 +685,51 @@ static bool vtconvert_sector(const char* src_path, const char* dst_path, VtSecto
 
     if (info->townmap_pos >= 0) {
         int townmap;
+        int new_townmap;
 
         memcpy(&townmap, prefix + info->townmap_pos, sizeof(townmap));
-        if (vtconvert_remap(&vtconvert_townmap, townmap) != townmap) {
-            townmap = vtconvert_remap(&vtconvert_townmap, townmap);
-            memcpy(prefix + info->townmap_pos, &townmap, sizeof(townmap));
+        new_townmap = vtconvert_remap(VT_REMAP_TOWNMAP, townmap, -1);
+        if (new_townmap != townmap) {
+            memcpy(prefix + info->townmap_pos, &new_townmap, sizeof(new_townmap));
             vtconvert_changes++;
+            vtconvert_kind_changes[VT_REMAP_TOWNMAP]++;
+        }
+    }
+
+    // Tile scripts: a count, then 0x18-byte nodes (flags, id, Script, next);
+    // the script number is the last int of the Script (after its header).
+    if (info->tile_scripts_pos >= 0) {
+        int cnt;
+        int i;
+
+        memcpy(&cnt, prefix + info->tile_scripts_pos, sizeof(cnt));
+        for (i = 0; i < cnt; i++) {
+            unsigned char* at = prefix + info->tile_scripts_pos + 4 + i * 0x18 + 8 + sizeof(ScriptHeader);
+            int num;
+            int new_num;
+
+            memcpy(&num, at, sizeof(num));
+            new_num = vtconvert_remap(VT_REMAP_SCRIPT, num, -1);
+            if (num != 0 && new_num != num) {
+                memcpy(at, &new_num, sizeof(new_num));
+                vtconvert_changes++;
+                vtconvert_kind_changes[VT_REMAP_SCRIPT]++;
+            }
+        }
+    }
+
+    // The sector script: one Script.
+    if (info->sector_script_pos >= 0) {
+        unsigned char* at = prefix + info->sector_script_pos + sizeof(ScriptHeader);
+        int num;
+        int new_num;
+
+        memcpy(&num, at, sizeof(num));
+        new_num = vtconvert_remap(VT_REMAP_SCRIPT, num, -1);
+        if (num != 0 && new_num != num) {
+            memcpy(at, &new_num, sizeof(new_num));
+            vtconvert_changes++;
+            vtconvert_kind_changes[VT_REMAP_SCRIPT]++;
         }
     }
 
@@ -561,7 +758,7 @@ static bool vtconvert_sector(const char* src_path, const char* dst_path, VtSecto
     return ok;
 }
 
-bool remaster_vtconvert(const char* src_dir, const char* dst_dir)
+bool remaster_vtconvert(const char* src_dir, const char* dst_dir, const char* remap_path)
 {
     static const char* map_files[] = { "map.prp", "map.jmp", "terrain.tdf", "startloc.txt", "mapinfo.txt" };
     char pattern[TIG_MAX_PATH];
@@ -576,6 +773,10 @@ bool remaster_vtconvert(const char* src_dir, const char* dst_dir)
     int sectors = 0;
     int i;
 
+    if (!vtconvert_load_rules(remap_path)) {
+        return false;
+    }
+
     snprintf(out_dir, sizeof(out_dir), ".\\vtconvert\\maps\\%s", dst_dir);
     if (!SDL_CreateDirectory(out_dir)) {
         tig_debug_printf("vtconvert: cannot create %s\n", out_dir);
@@ -584,6 +785,7 @@ bool remaster_vtconvert(const char* src_dir, const char* dst_dir)
 
     vtdump_objects_count = 0;
     vtconvert_changes = 0;
+    memset(vtconvert_kind_changes, 0, sizeof(vtconvert_kind_changes));
 
     // Mobile objects: one solitary file per object.
     snprintf(pattern, sizeof(pattern), "maps\\%s\\*.mob", src_dir);
@@ -640,6 +842,12 @@ bool remaster_vtconvert(const char* src_dir, const char* dst_dir)
         if (tig_file_exists(path, NULL) && !vtconvert_copy_file(path, dst_path)) {
             tig_debug_printf("vtconvert: cannot copy %s\n", path);
             ok = false;
+        }
+    }
+
+    for (i = 0; i < VT_REMAP_KIND_COUNT; i++) {
+        if (vtconvert_kind_changes[i] != 0) {
+            tig_debug_printf("vtconvert: %s: %d values changed\n", vtconvert_kind_names[i], vtconvert_kind_changes[i]);
         }
     }
 

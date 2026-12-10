@@ -458,24 +458,46 @@ int main(int argc, char** argv)
     // REMASTER: `-vtdump:<map dir>` (developer switch, use with `-mod:`)
     // dumps the map's objects and sectors to vtdump*.tsv and exits. Used to
     // plan the Vormantown integration mod.
-    // `-vtconvert:<src map dir>:<dst map dir>` writes the renumbered map to
+    // `-vtconvert:<src map dir>:<dst map dir>[:<remap file>]` writes the renumbered map to
     // .\vtconvert\maps\<dst map dir> (see remaster_vtdump.c).
     pch = strstr(lpCmdLine, "-vtdump:");
     if (pch == NULL) {
         pch = strstr(lpCmdLine, "-vtconvert:");
     }
     if (pch != NULL) {
-        char map_dir[TIG_MAX_PATH];
-        char dst_dir[TIG_MAX_PATH];
+        char arg[TIG_MAX_PATH];
+        char* dst_dir;
+        char* remap_path;
         bool ok;
 
+        // The argument runs up to the next switch, so a map dir may hold
+        // spaces (-vtdump:dusty dunes -mod:Dusty Dunes); quotes are dropped.
+        {
+            const char* src = strchr(pch, ':') + 1;
+            size_t len = 0;
+            while (*src != '\0' && strncmp(src, " -", 2) != 0 && len < sizeof(arg) - 1) {
+                if (*src != '"') {
+                    arg[len++] = *src;
+                }
+                src++;
+            }
+            arg[len] = '\0';
+        }
+
         if (pch[3] == 'd') {
-            sscanf(pch + 8, "%259s", map_dir);
-            ok = remaster_vtdump(map_dir);
-        } else if (sscanf(pch + 11, "%259[^:]:%259s", map_dir, dst_dir) == 2) {
-            ok = remaster_vtconvert(map_dir, dst_dir);
+            tig_debug_printf("vtdump: map dir \"%s\"\n", arg);
+            ok = remaster_vtdump(arg);
+        } else if ((dst_dir = strchr(arg, ':')) != NULL) {
+            // <src map dir>:<dst map dir>[:<remap file>]
+            *dst_dir++ = '\0';
+            remap_path = strchr(dst_dir, ':');
+            if (remap_path != NULL) {
+                *remap_path++ = '\0';
+            }
+            tig_debug_printf("vtconvert: \"%s\" -> \"%s\"\n", arg, dst_dir);
+            ok = remaster_vtconvert(arg, dst_dir, remap_path);
         } else {
-            tig_debug_printf("vtconvert: expected -vtconvert:<src map dir>:<dst map dir>\n");
+            tig_debug_printf("vtconvert: expected -vtconvert:<src map dir>:<dst map dir>[:<remap file>]\n");
             ok = false;
         }
 

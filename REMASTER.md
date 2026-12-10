@@ -377,6 +377,68 @@ Priscilla Penn: the original data already lets the player hire her for 100 coin 
 
 Still to do: a full playthrough with the save test.
 
+## Dusty Dunes integration
+
+The Dusty Dunes module (a small town, a swamp and a well, made for a new level 1 character) is
+in the campaign too, next to Vormantown, in the same patch archive. Saves still load both ways:
+nothing new is stored in a save, only more of the same (a map, quests, flags, a blessing).
+
+Renumbering (after Vormantown's):
+
+| What | Dusty Dunes | Arcanum mod | Where |
+| --- | --- | --- | --- |
+| Map | 5001 `Dusty Dunes` | 5082 `dusty dunes` | `maplist.mes`, script teleports |
+| Scripts and dialogues | 1-49 | 101-149 | file names, object, tile and timed script calls |
+| Global flags | 1-11 | 21-31 (32 new) | scripts (flag numbers and flag operands), dialogue `gf` |
+| Quests | 1001-1004 | 1911-1914 | `gamequest.mes`, quest logs, dialogue `qu`/`qa`/`qb`, script quest checks |
+| Descriptions | 30000-30044, 31170-31171 | 31840-31884, 31885-31886 | `gamedesc.mes`, objects |
+| Note | 1010 | 1910 | `gamenote.mes`, Franklin Payne's receipt |
+| Blessing | 51 (510-512) | 68 (680-682) | `gamebless.mes`, script; effect 1 `cn +1` added to `gameeffect.mes` |
+| Town maps | 1-3 | 156-158 | `townmap.mes`, sectors |
+| Slide | - | 103 | `slide.mes`, the module's credits |
+
+Kept: AI packet 101 (added to Arcanum's `gameai.mes`, which has only 100), faction 150,
+written items that use Arcanum's newspapers and schematic, sound and light schemes. Left out:
+quest 1000 (the module template's placeholder), scripts 997-999 and 1000, the unused maps
+`map1` and `shopmap`.
+
+- `-vtconvert:<src map dir>:<dst map dir>:<remap file>`: the map converter now takes its rules
+  from a file (`remaster/tools/modules/dustydunes.remap`; without one, Vormantown's built-in
+  rules apply and its output is byte for byte what it was). Rule kinds: `desc`, `key`,
+  `written` (optionally of one written subtype), `townmap`, `script`, `ai`, `map`. Script
+  numbers are also moved in tile scripts and sector scripts, which sit in the copied part of
+  a sector file. The game opens a map by its `maplist.mes` name, so the archive stores the
+  map as `maps\dusty dunes`.
+- `remaster/tools/modules/Convert-DustyDunesData.ps1`: scripts, dialogues and message files,
+  added to what the Vormantown converter wrote (run it after that one, into the same folder).
+  Shared helpers are in `ModuleLib.ps1`: script numbers by opcode (taken from the engine's
+  enums in `script.h`), dialogue codes, message merges.
+- `remaster/tools/modules/Build-ModulesMod.ps1 -GameDir <game> -WorkDir <dir> [-Install]`:
+  runs both data converters, the map converter for both maps and the packer
+  (`Pack-VormantownMod.ps1`, which now takes several maps and town map modules) from scratch.
+  21 MB, 12,441 files.
+- Way in: the ship captain's "far ports" question (added for Vormantown) now names both towns;
+  the fare line offers Vormantown and Dusty Dunes (200 coin each), landing at the module's
+  start (21,19). His lines from 34 on move up by 10 again, with the script's dialog lines.
+- Way out: Willard, the gnome wizard at the swamp road (script 102, who teleports the player
+  to the swamp), offers to teleport the player to the Tarant docks for 200 coin.
+- Ending: script 135 (called 3 seconds after the last quest) showed "The End" and ended the
+  game. Now it shows the module's credits (slide 103) once (flag 32) and the game goes on. The
+  module's `credits.bmp` has a 255-colour palette, which the game's BMP loader does not show;
+  the converter writes it with 256.
+- Repaired: Franklin Payne, taking the supplies, set quest 1000 (the template's placeholder) to
+  "achieved" instead of 1001: in the campaign 1000 is one of Arcanum's quests, so it is 1911
+  now. The swamp blessing script added blessing 510, the message number, instead of 51: in the
+  module it found no blessing and gave no effect; in Arcanum it would have given effect 0
+  (strength +6, beauty and intelligence -6, age +20).
+- Enemy scaling (`remaster_vormantown.c`) covers the Dusty Dunes map as well (a list of map
+  names): on arrival in the swamp with a level 11 character, 75 enemies raised to 11.
+- Checked in the game: Tarant docks → captain → Dusty Dunes (fare taken, followers along);
+  Willard → Tarant docks; the shopkeeper's job (quest 1911, 1000 coin, then "I haven't found
+  Frank yet"); blessing 68 ("You received the blessing of the Swamp Spirit."); the credits
+  slide plays once and the game goes on; the converted map dumps with every number in its
+  new range.
+
 ## Save compatibility test
 
 `remaster/tools/Test-SaveRoundtrip.ps1` runs every save in the game folder through the engine

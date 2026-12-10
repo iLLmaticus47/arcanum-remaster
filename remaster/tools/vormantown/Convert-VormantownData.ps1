@@ -33,7 +33,10 @@ param(
     [Parameter(Mandatory)] [string] $OutDir,
     # Town map images unpack to about 7 GB of bitmaps (16 MB compressed), so
     # they are only written when asked; the packed mod keeps them compressed.
-    [switch] $IncludeTownmaps
+    [switch] $IncludeTownmaps,
+    # The mod's own archive, when installed, is not read: it holds this
+    # script's earlier output.
+    [string] $OwnPatch = 'Arcanum.PATCH5'
 )
 
 $ErrorActionPreference = 'Stop'
@@ -58,7 +61,7 @@ function Get-ArchiveIndex([string[]] $archives) {
 
 $moduleDir = Join-Path $GameDir "modules"
 $arcArchives = @(Get-ChildItem $GameDir -Filter *.dat | Sort-Object Name | ForEach-Object FullName)
-$arcArchives += @(Get-ChildItem $moduleDir -File | Where-Object { $_.Name -match '^Arcanum\.(dat|PATCH\d+)$' } | Sort-Object Name | ForEach-Object FullName)
+$arcArchives += @(Get-ChildItem $moduleDir -File | Where-Object { $_.Name -match '^Arcanum\.(dat|PATCH\d+)$' -and $_.Name -ne $OwnPatch } | Sort-Object Name | ForEach-Object FullName)
 $vtArchives = @(Get-ChildItem $moduleDir -File | Where-Object { $_.Name -match '^Vormantown\.(dat|PATCH\d+)$' } | Sort-Object Name | ForEach-Object FullName)
 if ($vtArchives.Count -eq 0) { throw "Vormantown.dat not found in $moduleDir" }
 

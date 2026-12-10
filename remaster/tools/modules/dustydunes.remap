@@ -1,0 +1,10 @@
+# Dusty Dunes map -> Arcanum campaign (see Convert-DustyDunesData.ps1).
+# arcanum-ce.exe -window -nosound -debuglog
+#     -vtconvert:dusty dunes:dustydunes:<this file> -mod:Dusty Dunes
+# <kind> <first> <last> <delta> [<written subtype>]
+desc     30000 30044 1840
+desc     31170 31171 715
+written  1010  1010  900  1   # notes only: Franklin Payne's receipt
+townmap  1     3     155
+script   1     49    100
+map      5001  5001  81
