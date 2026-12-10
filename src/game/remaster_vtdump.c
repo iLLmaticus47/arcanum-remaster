@@ -28,9 +28,11 @@
 #include "game/obj_id.h"
 #include "game/object.h"
 #include "game/proto.h"
+#include "game/remaster_vormantown.h"
 #include "game/script.h"
 #include "game/player.h"
 #include "game/sector.h"
+#include "game/skill.h"
 #include "game/stat.h"
 #include "game/teleport.h"
 
@@ -480,6 +482,12 @@ static const VtRemap vtconvert_vormantown[] = {
 static VtRemap vtconvert_rules[VT_REMAP_MAX];
 static int vtconvert_rules_count;
 static int vtconvert_changes;
+
+// The NPCs' own level, strength, dexterity and melee, dodge, bow and throwing
+// points, one line per NPC (`remaster_enemies.txt` in the converted map
+// folder): what the module scaling lowers a raised enemy back to (see
+// remaster_vormantown.c).
+static FILE* vtconvert_enemies;
 static int vtconvert_kind_changes[VT_REMAP_KIND_COUNT];
 
 static bool vtconvert_load_rules(const char* path)
@@ -651,6 +659,20 @@ static void vtconvert_object(int64_t obj)
     if (type == OBJ_TYPE_NPC) {
         vtconvert_field(obj, proto, OBJ_F_NPC_AI_DATA, VT_REMAP_AI, -1);
         vtconvert_generator(obj);
+        if (vtconvert_enemies != NULL) {
+            char oid_str[OID_STR_LEN];
+
+            objid_id_to_str(oid_str, obj_get_id(obj));
+            fprintf(vtconvert_enemies, "%s %d %d %d %d %d %d %d\n",
+                oid_str,
+                stat_base_get(obj, STAT_LEVEL),
+                stat_base_get(obj, STAT_STRENGTH),
+                stat_base_get(obj, STAT_DEXTERITY),
+                basic_skill_points_get(obj, BASIC_SKILL_MELEE),
+                basic_skill_points_get(obj, BASIC_SKILL_DODGE),
+                basic_skill_points_get(obj, BASIC_SKILL_BOW),
+                basic_skill_points_get(obj, BASIC_SKILL_THROWING));
+        }
     }
 
     switch (type) {
@@ -836,6 +858,13 @@ bool remaster_vtconvert(const char* src_dir, const char* dst_dir, const char* re
         return false;
     }
 
+    snprintf(path, sizeof(path), "%s\\remaster_enemies.txt", out_dir);
+    vtconvert_enemies = fopen(path, "w");
+    if (vtconvert_enemies == NULL) {
+        tig_debug_printf("vtconvert: cannot write %s\n", path);
+        return false;
+    }
+
     vtdump_objects_count = 0;
     vtconvert_changes = 0;
     memset(vtconvert_kind_changes, 0, sizeof(vtconvert_kind_changes));
@@ -888,6 +917,9 @@ bool remaster_vtconvert(const char* src_dir, const char* dst_dir, const char* re
     vtdump_objects = NULL;
     vtdump_objects_capacity = 0;
 
+    fclose(vtconvert_enemies);
+    vtconvert_enemies = NULL;
+
     // The rest of the map folder is copied as is.
     for (i = 0; i < (int)(sizeof(map_files) / sizeof(map_files[0])); i++) {
         snprintf(path, sizeof(path), "maps\\%s\\%s", src_dir, map_files[i]);
@@ -934,6 +966,10 @@ bool remaster_vtconvert(const char* src_dir, const char* dst_dir, const char* re
 // `ARCANUM_DEV_TALK=<x>,<y>` has the player talk to the NPC with a dialog
 // script nearest to that tile (within 5 tiles), as a click on them would;
 // `ARCANUM_DEV_TALK=<x>,<y>@<x2>,<y2>` first moves that NPC to x2,y2.
+// `ARCANUM_DEV_MODULE_LEVEL=<module>,<level>` sets the level an integrated
+// module's enemies are kept at (module 0 Vormantown, 1 Dusty Dunes, 2 Time,
+// 3 Hellgate, 4 Buried Secrets, 5 Lost Dungeon of Souls; level 0: the level
+// of the next arrival), e.g. to set it in a save made before the rule.
 // -----------------------------------------------------------------------------
 
 static void remaster_dev_clear(bool kill)
@@ -1147,6 +1183,16 @@ void remaster_dev_before_main_loop(void)
     pc_obj = player_get_local_pc_obj();
     if (pc_obj == OBJ_HANDLE_NULL) {
         return;
+    }
+
+    value = SDL_getenv("ARCANUM_DEV_MODULE_LEVEL");
+    if (value != NULL) {
+        int module;
+        int level;
+
+        if (sscanf(value, "%d,%d", &module, &level) == 2 && module >= 0 && module <= 9 && level >= 0) {
+            remaster_vormantown_set_module_level(module, level);
+        }
     }
 
     value = SDL_getenv("ARCANUM_DEV_CAST");

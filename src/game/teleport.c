@@ -247,8 +247,8 @@ bool teleport_process(TeleportData* teleport_data)
             location_origin_set(teleport_data->loc);
             sub_40D860();
 
-            // REMASTER: Arriving in Vormantown raises the enemies to the
-            // player's level (see remaster_vormantown.c).
+            // REMASTER: Arriving on a module map raises the enemies to the
+            // level of the player's first arrival there (see remaster_vormantown.c).
             remaster_vormantown_scale_enemies();
         }
 

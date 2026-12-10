@@ -364,8 +364,8 @@ Ending: in multiplayer, Oren Vorman's death (script 46) queued three slides and 
 
 Enemy scaling (`src/game/remaster_vormantown.c`): Vormantown was made for a multiplayer party,
 and the player may come at any level. Every living enemy below the player's level is raised to
-it: when the player arrives on the map (`teleport_process`), on a level gained there
-(`level_recalc`), and as each sector loads (`sector_load_game`), since enemies kept in sector
+it (since changed: see "Module level" below): when the player arrives on the map
+(`teleport_process`), on a level gained there (`level_recalc`), and as each sector loads (`sector_load_game`), since enemies kept in sector
 files are in memory only with their sector (on arrival: 201 from the map's mobile objects,
 33 from two sectors). An enemy is an NPC that attacks on sight or is a monster, undead, demon
 or machine and follows nobody. It gets the level itself (hit points with it), +1 strength
@@ -645,6 +645,34 @@ Renumbering (after Buried Secrets'):
   without the mod, and the module saves made with the previous build load in this one. Not
   seen on screen: a merchant's way out (they need freeing first), the follower menu between
   reading the book and telling Samantha, and the quest's "completed" entry in the logbook.
+
+## Module level
+
+A module's enemies are scaled to the player's level on the first arrival in it, and stay there:
+the player outgrows the module as any other place. Before, they followed the player's level on
+every arrival and level gained.
+
+- The level is kept in a script global variable, 1990 + module (0 Vormantown, 1 Dusty Dunes,
+  2 Time with its three maps, 3 Hellgate, 4 Buried Secrets, 5 Lost Dungeon of Souls).
+  Arcanum's own variables are 1000-1093. The variables are in every save already, so the
+  save format is unchanged; 0 (any save made before) means "not set": the next arrival on one
+  of the module's maps sets it.
+- No more scaling on a level gained (`level_recalc` no longer calls it).
+- Enemies above the module's level that were raised (by the old rule) go back down: the map
+  converter writes `maps\<map>\remaster_enemies.txt` (object id, level, strength, dexterity,
+  melee, dodge, bow and throwing points of every NPC as the module made it), and an enemy
+  whose level is above both the module's level and its own is put back to its own values,
+  then raised to the module's level. Enemies the module made stronger stay as they are. An
+  older build ignores the file.
+- `ARCANUM_DEV_MODULE_LEVEL=<module>,<level>` sets a module's level in a loaded save (and
+  brings the current map's enemies to it if the player is there).
+- Applied to the user's Slot0012 and Slot0007 (both in Vormantown, player level 26 and 25):
+  Vormantown at level 15, 150 and 182 enemies lowered; the originals are in
+  `work\save-backup-before-lvl15`. After reloading Slot0012: 132 living enemies at 15, the rest
+  at their own level above it (up to 50). A Lost Dungeon test save raised to 23: 188 enemies to
+  15, 173 living at 15 and 20 at their own 16-35.
+- Checked: the save test passes with and without the mod; a save written by this build loads
+  in the previous one.
 
 ## Save compatibility test
 

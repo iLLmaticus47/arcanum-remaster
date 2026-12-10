@@ -11,7 +11,6 @@
 #include "game/skill.h"
 #include "game/spell.h"
 #include "game/stat.h"
-#include "game/remaster_vormantown.h"
 #include "game/tech.h"
 #include "game/ui.h"
 
@@ -555,9 +554,6 @@ void level_recalc(int64_t pc_obj)
         node = node->next;
     }
     object_list_destroy(&objects);
-
-    // REMASTER: A level gained in Vormantown raises its enemies too.
-    remaster_vormantown_scale_enemies();
 
     // Handle "Educator" background.
     background_educate_followers(pc_obj);
