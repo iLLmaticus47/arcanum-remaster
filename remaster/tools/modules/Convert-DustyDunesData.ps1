@@ -92,20 +92,7 @@ Merge-Mes $dd 'rules\maplist.mes' @() $label @("{$map}{Dusty Dunes, $($start[0])
 Merge-Mes $dd 'rules\slide.mes' @() "REMASTER: Dusty Dunes ending (script 135)." @("{$slide}{dd_credits.bmp 10second.mp3}")
 # The module's credits.bmp has a 255-colour palette (biClrUsed 255), which
 # the game's BMP loader does not show; it gets the full 256 entries.
-$bmp = Read-Bytes $dd 'slide\credits.bmp'
-$used = [BitConverter]::ToInt32($bmp, 46)
-if ([BitConverter]::ToInt16($bmp, 28) -eq 8 -and $used -gt 0 -and $used -lt 256) {
-    $palEnd = 14 + [BitConverter]::ToInt32($bmp, 14) + 4 * $used
-    $pad = 4 * (256 - $used)
-    $fixed = New-Object byte[] ($bmp.Length + $pad)
-    [Array]::Copy($bmp, 0, $fixed, 0, $palEnd)
-    [Array]::Copy($bmp, $palEnd, $fixed, $palEnd + $pad, $bmp.Length - $palEnd)
-    [BitConverter]::GetBytes([int]$fixed.Length).CopyTo($fixed, 2)
-    [BitConverter]::GetBytes([int]([BitConverter]::ToInt32($bmp, 10) + $pad)).CopyTo($fixed, 10)
-    [BitConverter]::GetBytes([int]0).CopyTo($fixed, 46)
-    $bmp = $fixed
-}
-Write-Out 'slide\dd_credits.bmp' $bmp
+Write-Out 'slide\dd_credits.bmp' (Repair-SlidePalette (Read-Bytes $dd 'slide\credits.bmp'))
 
 # --- Scripts and dialogues ---------------------------------------------------
 

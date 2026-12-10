@@ -211,14 +211,30 @@ bool anim_ui_bkg_process_callback(TimeEvent* timeevent)
         break;
     case ANIM_UI_EVENT_TYPE_REMASTER_SLIDES:
         // REMASTER: In-game slideshow (`SAT_REMASTER_PLAY_SLIDES`); wait while
-        // a menu is open, as the end-game event does.
+        // a menu is open, as the end-game event does. Parameter 1: the game
+        // ends after the slides (`SAT_REMASTER_END_GAME_SLIDES`), the way the
+        // end-game event ends it.
         if (mainmenu_ui_is_active()) {
-            anim_ui_event_add_delay(ANIM_UI_EVENT_TYPE_REMASTER_SLIDES, -1, 300);
+            anim_ui_event_add_delay(ANIM_UI_EVENT_TYPE_REMASTER_SLIDES, timeevent->params[1].integer_value, 300);
         } else {
+            bool end_game = timeevent->params[1].integer_value == 1;
+
             if (inven_ui_drag_item_obj_get() != OBJ_HANDLE_NULL) {
                 sub_575770();
             }
-            slide_ui_play_queued();
+            slide_ui_play_queued(end_game);
+
+            if (end_game) {
+                tig_debug_printf("EndGame: Resetting game!\n");
+                gamelib_reset();
+                gameuilib_reset();
+                mainmenu_ui_start(MM_TYPE_DEFAULT);
+
+                fade_data.flags = FADE_IN;
+                fade_data.duration = 2.0f;
+                fade_data.steps = 48;
+                gfade_run(&fade_data);
+            }
         }
         break;
     default:

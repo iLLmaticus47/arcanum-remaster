@@ -10,7 +10,8 @@
     * each converted map written by `-vtconvert` (map files, *.mob, *.sec), from
       -MapDir, stored as maps\<-MapName>\... (default vormantown);
     * the town map images, copied still compressed from the user's own module
-      archives (-TownmapModule, default Vormantown; they need no conversion).
+      archives (-TownmapModule, default Vormantown; they need no conversion),
+      optionally renamed with a prefix (-TownmapPrefix).
 
   The archive is meant to be installed as modules\Arcanum.PATCH<n>. The engine
   adds Arcanum.dat, then PATCH0..PATCH9 (a later one wins), then the loose
@@ -46,7 +47,10 @@ param(
     [Parameter(Mandatory)] [string] $Out,
     [string[]] $MapName = @("vormantown"),
     # Modules whose town map images go in, as stored in <module>.dat/.PATCH<n>.
-    [string[]] $TownmapModule = @("Vormantown")
+    [string[]] $TownmapModule = @("Vormantown"),
+    # Per -TownmapModule, a prefix for its town map names (folder and files:
+    # townmap\town\town.tmi -> townmap\Time town\Time town.tmi); empty: none.
+    [string[]] $TownmapPrefix = @()
 )
 
 $ErrorActionPreference = 'Stop'
@@ -230,7 +234,10 @@ for ($i = 0; $i -lt $MapDir.Count; $i++) {
 # Town map images, as stored in each module's archives (a later archive of the
 # same module wins; two modules must not share a town map folder).
 $townmaps = @{}
-foreach ($module in $TownmapModule) {
+$townmapNames = @{}
+for ($mi = 0; $mi -lt $TownmapModule.Count; $mi++) {
+    $module = $TownmapModule[$mi]
+    $prefix = if ($mi -lt $TownmapPrefix.Count) { $TownmapPrefix[$mi] } else { '' }
     $archives = @(Get-ChildItem $moduleDir -File | Where-Object { $_.Name -match ('^' + [regex]::Escape($module) + '\.(dat|PATCH\d+)$') } | Sort-Object Name | ForEach-Object FullName)
     if ($archives.Count -eq 0) { throw "$module.dat not found in $moduleDir" }
     $mine = @{}
@@ -240,11 +247,18 @@ foreach ($module in $TownmapModule) {
         }
     }
     foreach ($k in $mine.Keys) {
-        if ($townmaps.ContainsKey($k)) { throw "$module and another module both have $k" }
-        $townmaps[$k] = $mine[$k]
+        $name = $mine[$k].Name
+        if ($prefix) {
+            if ($name -notmatch '^townmap\\([^\\]+)\\(.+)$') { throw "Unexpected town map file $name" }
+            $name = "townmap\$prefix$($Matches[1])\$prefix$($Matches[2])"
+        }
+        $nk = $name.ToLowerInvariant()
+        if ($townmaps.ContainsKey($nk)) { throw "$module and another module both have $nk" }
+        $townmaps[$nk] = $mine[$k]
+        $townmapNames[$nk] = $name
     }
 }
-foreach ($e in $townmaps.Values) { $w.AddRaw($e.Name, $e.Archive, $e.Base + $e.Offset, $e.Flags, $e.Size, $e.CompressedSize) }
+foreach ($k in $townmaps.Keys) { $e = $townmaps[$k]; $w.AddRaw($townmapNames[$k], $e.Archive, $e.Base + $e.Offset, $e.Flags, $e.Size, $e.CompressedSize) }
 "townmap: $($townmaps.Count) files"
 
 # A higher patch than this one must not hold any of the files.

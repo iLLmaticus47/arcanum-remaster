@@ -419,6 +419,9 @@ bool remaster_vtdump(const char* map_dir)
 //   script   script numbers: object scripts, tile scripts, sector scripts
 //   ai       NPC AI packets (gameai.mes)
 //   map      critter teleport maps (maplist.mes)
+//   name     object names (OBJ_F_NAME), which scripts and dialogs test
+//   gen      monster generator ids (OBJ_F_NPC_GENERATOR_DATA bits 19-26)
+//   light    sector light schemes (Lighting Schemes.mes)
 // Without a remap file the Vormantown rules apply (see REMASTER.md):
 //   descriptions 30000-30039 -> 31800-31839, keys 2-3 -> 69-70,
 //   book text 1000-1021 -> 1700-1721, townmaps 1-11 -> 145-155.
@@ -434,6 +437,9 @@ typedef enum VtRemapKind {
     VT_REMAP_SCRIPT,
     VT_REMAP_AI,
     VT_REMAP_MAP,
+    VT_REMAP_NAME,
+    VT_REMAP_GEN,
+    VT_REMAP_LIGHT,
     VT_REMAP_KIND_COUNT,
 } VtRemapKind;
 
@@ -445,6 +451,9 @@ static const char* vtconvert_kind_names[VT_REMAP_KIND_COUNT] = {
     "script",
     "ai",
     "map",
+    "name",
+    "gen",
+    "light",
 };
 
 typedef struct VtRemap {
@@ -594,12 +603,35 @@ static void vtconvert_scripts(int64_t obj)
     }
 }
 
+// A monster generator's id (bits 19-26 of its generator data) indexes the
+// generator state every save keeps for all maps: a module's ids must not be
+// the ones Arcanum's generators use.
+static void vtconvert_generator(int64_t obj)
+{
+    unsigned int data = (unsigned int)obj_field_int32_get(obj, OBJ_F_NPC_GENERATOR_DATA);
+    int id = (data >> 19) & 0xFF;
+    int new_id;
+
+    if (data == 0) {
+        return;
+    }
+
+    new_id = vtconvert_remap(VT_REMAP_GEN, id, -1);
+    if (new_id != id && new_id >= 0 && new_id <= 0xFF) {
+        data = (data & ~(0xFFu << 19)) | ((unsigned int)new_id << 19);
+        obj_field_int32_set(obj, OBJ_F_NPC_GENERATOR_DATA, (int)data);
+        vtconvert_changes++;
+        vtconvert_kind_changes[VT_REMAP_GEN]++;
+    }
+}
+
 static void vtconvert_object(int64_t obj)
 {
     int64_t proto = obj_field_handle_get(obj, OBJ_F_PROTOTYPE_HANDLE);
     int type = obj_field_int32_get(obj, OBJ_F_TYPE);
 
     vtconvert_field(obj, proto, OBJ_F_DESCRIPTION, VT_REMAP_DESC, -1);
+    vtconvert_field(obj, proto, OBJ_F_NAME, VT_REMAP_NAME, -1);
     vtconvert_scripts(obj);
 
     if (obj_type_is_item(type)) {
@@ -613,6 +645,7 @@ static void vtconvert_object(int64_t obj)
 
     if (type == OBJ_TYPE_NPC) {
         vtconvert_field(obj, proto, OBJ_F_NPC_AI_DATA, VT_REMAP_AI, -1);
+        vtconvert_generator(obj);
     }
 
     switch (type) {
@@ -693,6 +726,21 @@ static bool vtconvert_sector(const char* src_path, const char* dst_path, VtSecto
             memcpy(prefix + info->townmap_pos, &new_townmap, sizeof(new_townmap));
             vtconvert_changes++;
             vtconvert_kind_changes[VT_REMAP_TOWNMAP]++;
+        }
+    }
+
+    // The light scheme follows the townmap and the aptitude adjustment.
+    if (info->townmap_pos >= 0) {
+        int light_pos = info->townmap_pos + 2 * (int)sizeof(int);
+        int light;
+        int new_light;
+
+        memcpy(&light, prefix + light_pos, sizeof(light));
+        new_light = vtconvert_remap(VT_REMAP_LIGHT, light, -1);
+        if (new_light != light) {
+            memcpy(prefix + light_pos, &new_light, sizeof(new_light));
+            vtconvert_changes++;
+            vtconvert_kind_changes[VT_REMAP_LIGHT]++;
         }
     }
 
@@ -1043,19 +1091,20 @@ void remaster_dev_after_autoload(void)
     }
 }
 
-// The NPC with a dialog script nearest to x,y (within 5 tiles), or null.
-static int64_t remaster_dev_find_talker(int x, int y)
+// The NPC with a dialog script nearest to x,y (within adius tiles: NPCs
+// wander), or null. With script_num, only an NPC with that dialog script.
+static int64_t remaster_dev_find_talker(int x, int y, int radius, int script_num)
 {
     int64_t best = OBJ_HANDLE_NULL;
-    int best_dist = 6;
+    int best_dist = radius + 1;
     int dx;
     int dy;
     ObjectList objects;
     ObjectNode* node;
     Script scr;
 
-    for (dy = -5; dy <= 5; dy++) {
-        for (dx = -5; dx <= 5; dx++) {
+    for (dy = -radius; dy <= radius; dy++) {
+        for (dx = -radius; dx <= radius; dx++) {
             int dist = abs(dx) > abs(dy) ? abs(dx) : abs(dy);
             if (dist >= best_dist) {
                 continue;
@@ -1063,7 +1112,9 @@ static int64_t remaster_dev_find_talker(int x, int y)
             object_list_location(location_make(x + dx, y + dy), OBJ_TM_NPC, &objects);
             for (node = objects.head; node != NULL; node = node->next) {
                 obj_arrayfield_script_get(node->obj, OBJ_F_SCRIPTS_IDX, SAP_DIALOG, &scr);
-                if (scr.num != 0 && !critter_is_dead(node->obj)) {
+                if (scr.num != 0
+                    && (script_num == 0 || scr.num == script_num)
+                    && !critter_is_dead(node->obj)) {
                     best = node->obj;
                     best_dist = dist;
                     break;
@@ -1083,8 +1134,10 @@ void remaster_dev_before_main_loop(void)
 {
     const char* value;
     int64_t pc_obj;
+    int64_t npc_by_script = OBJ_HANDLE_NULL;
     int x;
     int y;
+    int num;
 
     pc_obj = player_get_local_pc_obj();
     if (pc_obj == OBJ_HANDLE_NULL) {
@@ -1106,9 +1159,21 @@ void remaster_dev_before_main_loop(void)
         tig_debug_printf("dev cast: spell %d on the player\n", spell);
     }
 
+    // #<script>: the NPC with that dialog script nearest to the player
+    // (within 60 tiles) instead of the one nearest to a tile.
     value = SDL_getenv("ARCANUM_DEV_TALK");
-    if (value != NULL && sscanf(value, "%d,%d", &x, &y) == 2) {
-        int64_t npc_obj = remaster_dev_find_talker(x, y);
+    if (value != NULL && value[0] == '#' && sscanf(value + 1, "%d", &num) == 1) {
+        int64_t pc_loc = obj_field_int64_get(pc_obj, OBJ_F_LOCATION);
+        npc_by_script = remaster_dev_find_talker((int)location_get_x(pc_loc), (int)location_get_y(pc_loc), 60, num);
+        if (npc_by_script == OBJ_HANDLE_NULL) {
+            tig_debug_printf("dev talk: nobody with dialog script %d near the player\n", num);
+            return;
+        }
+        x = (int)location_get_x(obj_field_int64_get(npc_by_script, OBJ_F_LOCATION));
+        y = (int)location_get_y(obj_field_int64_get(npc_by_script, OBJ_F_LOCATION));
+    }
+    if (value != NULL && (npc_by_script != OBJ_HANDLE_NULL || sscanf(value, "%d,%d", &x, &y) == 2)) {
+        int64_t npc_obj = npc_by_script != OBJ_HANDLE_NULL ? npc_by_script : remaster_dev_find_talker(x, y, 20, 0);
         char name[2000];
         int64_t loc;
         Script scr;

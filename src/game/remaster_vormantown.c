@@ -36,10 +36,13 @@
 #include "game/stat.h"
 
 // The integrated module maps whose enemies are scaled, by maplist.mes name.
-// Dusty Dunes was made for a new level 1 character.
+// Dusty Dunes was made for a new level 1 character, Time for a low-level one.
 static const char* remaster_vormantown_maps[] = {
     "vormantown",
     "dusty dunes",
+    "time present",
+    "time past",
+    "time future",
 };
 
 static bool remaster_vormantown_is_current_map(void)

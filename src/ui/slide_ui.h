@@ -14,6 +14,6 @@ void slide_ui_mod_unload(void);
 bool slide_ui_is_active(void);
 void slide_ui_start(int type);
 void slide_ui_enqueue(int slide);
-void slide_ui_play_queued(void); // REMASTER
+void slide_ui_play_queued(bool end_game); // REMASTER
 
 #endif /* ARCANUM_UI_SLIDE_UI_H_ */

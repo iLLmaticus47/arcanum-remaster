@@ -112,8 +112,8 @@ typedef void (*UI_CALLBACKS_FUNC_108)(void);
 typedef bool (*UiWmapRndTimeEventProcess)(TimeEvent* timeevent);
 typedef void (*UI_CALLBACKS_FUNC_110)(int64_t a1, int64_t a2);
 typedef void (*UiQueueSlide)(int slide);
-// REMASTER: Shows the queued slides and goes back to the game.
-typedef void (*UiPlaySlides)(void);
+// REMASTER: Shows the queued slides and goes back to the game, or ends it.
+typedef void (*UiPlaySlides)(bool end_game);
 typedef bool (*UiGameUiLibModLoad)(void);
 typedef bool (*UI_CALLBACKS_FUNC_11C)(void);
 typedef bool (*UI_CALLBACKS_FUNC_120)(void);
@@ -292,7 +292,7 @@ void sub_460B20(void);
 bool ui_wmap_rnd_timeevent_process(TimeEvent* timeevent);
 void sub_460B50(int64_t a1, int64_t a2);
 void ui_queue_slide(int slide);
-void ui_play_slides(void);
+void ui_play_slides(bool end_game);
 bool ui_gameuilib_mod_load(void);
 int sub_460BB0(void);
 int sub_460BC0(void);

@@ -1,14 +1,15 @@
 <#
 .SYNOPSIS
   Builds the module integration mod (Arcanum.PATCH5) from the user's own
-  module archives: Vormantown and Dusty Dunes.
+  module archives: Vormantown, Dusty Dunes and Time.
 .DESCRIPTION
   Runs every step from scratch, in order (each data converter adds to the
   files the one before it wrote):
     1. remaster\tools\vormantown\Convert-VormantownData.ps1
     2. Convert-DustyDunesData.ps1
-    3. the game's map converter for each map (-vtconvert), unless -SkipMaps
-    4. Pack-VormantownMod.ps1 into <WorkDir>\Arcanum.PATCH5
+    3. Convert-TimeData.ps1
+    4. the game's map converter for each map (-vtconvert), unless -SkipMaps
+    5. Pack-VormantownMod.ps1 into <WorkDir>\Arcanum.PATCH5
   With -Install the archive is copied to <GameDir>\modules (close the game
   first). Nothing else in the game folder is changed, except the map
   converter's output in <GameDir>\vtconvert.
@@ -32,6 +33,8 @@ if (Test-Path $out) { Remove-Item $out -Recurse -Force }
 & (Join-Path $tools 'vormantown\Convert-VormantownData.ps1') -GameDir $GameDir -OutDir $out
 "== Dusty Dunes data"
 & (Join-Path $PSScriptRoot 'Convert-DustyDunesData.ps1') -GameDir $GameDir -OutDir $out
+"== Time data"
+& (Join-Path $PSScriptRoot 'Convert-TimeData.ps1') -GameDir $GameDir -OutDir $out
 
 # Map converter runs: source map dir, output dir, remap file (none: the
 # Vormantown rules built into the game), module; and the name the map is
@@ -39,7 +42,10 @@ if (Test-Path $out) { Remove-Item $out -Recurse -Force }
 # uses as its folder).
 $maps = @(
     @{ Src = 'multiplayer-map'; Dst = 'vormantown'; Remap = $null; Module = 'vormantown'; Name = 'vormantown' },
-    @{ Src = 'dusty dunes'; Dst = 'dustydunes'; Remap = (Join-Path $PSScriptRoot 'dustydunes.remap'); Module = 'Dusty Dunes'; Name = 'dusty dunes' }
+    @{ Src = 'dusty dunes'; Dst = 'dustydunes'; Remap = (Join-Path $PSScriptRoot 'dustydunes.remap'); Module = 'Dusty Dunes'; Name = 'dusty dunes' },
+    @{ Src = 'present'; Dst = 'timepresent'; Remap = (Join-Path $PSScriptRoot 'time.remap'); Module = 'Time'; Name = 'time present' },
+    @{ Src = 'past'; Dst = 'timepast'; Remap = (Join-Path $PSScriptRoot 'time.remap'); Module = 'Time'; Name = 'time past' },
+    @{ Src = 'future'; Dst = 'timefuture'; Remap = (Join-Path $PSScriptRoot 'time.remap'); Module = 'Time'; Name = 'time future' }
 )
 
 if (-not $SkipMaps) {
@@ -61,7 +67,7 @@ $patch = Join-Path $WorkDir 'Arcanum.PATCH5'
 & (Join-Path $tools 'vormantown\Pack-VormantownMod.ps1') -GameDir $GameDir -ConvertedDir $out `
     -MapDir ($maps | ForEach-Object { Join-Path $GameDir "vtconvert\maps\$($_.Dst)" }) `
     -MapName ($maps | ForEach-Object { $_.Name }) `
-    -TownmapModule @('Vormantown', 'Dusty Dunes') -Out $patch
+    -TownmapModule @('Vormantown', 'Dusty Dunes', 'Time') -TownmapPrefix @('', '', 'Time ') -Out $patch
 
 if ($Install) {
     if (Get-Process arcanum* -ErrorAction SilentlyContinue) { throw "Close the game before installing" }

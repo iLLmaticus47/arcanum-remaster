@@ -44,7 +44,7 @@ static void refresh_fatigue_bar(int64_t obj);
 static void sub_57CC70(int64_t a1, int64_t a2);
 static void end_death(void);
 static void end_game(void);
-static void play_slides(void);
+static void play_slides(bool end_game);
 static void sub_57CDF0(int a1);
 static void sub_57CE00(void);
 static void sub_57CE10(void);
@@ -301,9 +301,10 @@ void end_game(void)
 
 // REMASTER: Like `end_game`, the slideshow runs from the UI event loop, not
 // from inside the script that asks for it.
-void play_slides(void)
+// The event's parameter is 1 when the game ends after the slides.
+void play_slides(bool end_game)
 {
-    anim_ui_event_add_delay(ANIM_UI_EVENT_TYPE_REMASTER_SLIDES, -1, 50);
+    anim_ui_event_add_delay(ANIM_UI_EVENT_TYPE_REMASTER_SLIDES, end_game ? 1 : -1, 50);
 }
 
 // 0x57CDF0

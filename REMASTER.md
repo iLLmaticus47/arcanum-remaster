@@ -311,8 +311,10 @@ Way in and way out (also done by `Convert-VormantownData.ps1`):
   (`remaster_dev_before_main_loop`), free and as a scroll would: the player is the caster but
   not the source, so the spell's minimum Intelligence and Willpower do not apply.
 - Developer switch: `ARCANUM_DEV_TALK=<x>,<y>` has the player talk to the NPC with a dialog
-  script nearest to that tile (within 5 tiles), as a click on them would (their `SAP_DIALOG`
+  script nearest to that tile (within 20 tiles), as a click on them would (their `SAP_DIALOG`
   script from line 0); `<x>,<y>@<x2>,<y2>` first moves that NPC to x2,y2.
+  `ARCANUM_DEV_TALK=#<script>` picks instead the NPC with that dialog script nearest to the
+  player (within 60 tiles), for NPCs that wander.
   `ARCANUM_DEV_TALK_PICK=<pick>[;<pick>...]` then picks those options one after the other, each
   by number (1-based) or by the start of its text (`dialog_ui_dev_pick`), and logs the options,
   each choice and the reply: dialog options take only mouse
@@ -438,6 +440,72 @@ quest 1000 (the module template's placeholder), scripts 997-999 and 1000, the un
   Frank yet"); blessing 68 ("You received the blessing of the Swamp Spirit."); the credits
   slide plays once and the game goes on; the converted map dumps with every number in its
   new range.
+
+## Time integration
+
+The Time module (a fishing town by old ruins, with a portal to its past and its future) is the
+third module in the campaign, in the same patch archive. As with the other two, a save holds
+nothing new, only more of the same (maps, quests, flags), so saves load both ways.
+
+Renumbering (after Dusty Dunes'):
+
+| What | Time | Arcanum mod | Where |
+| --- | --- | --- | --- |
+| Maps | 5001-5003 `present`, `past`, `future` | 5083-5085 `time present`, `time past`, `time future` | `maplist.mes`, script teleports |
+| Scripts and dialogues | 1-50 | 151-200 | file names, object, tile and timed script calls |
+| Global flags | 1-11 | 33-43 (44 new) | scripts, dialogue `gf` |
+| Quests | 1001-1004 | 1921-1924 | `gamequest.mes`, quest logs, dialogue `qu`/`qa`/`qb`, script quest checks |
+| Descriptions | 30000-30035 | 31887-31922 | `gamedesc.mes`, objects |
+| Note | 1010 | 1920 | `gamenote.mes` |
+| Books | 1000-1001 | 1730-1731 | `gamebook.mes`, `SAT_WRITTEN_UI_START_BOOK` |
+| Object names | 4201, 6401, 6721-6722 | 20001, 20002, 20003-20004 | objects, script name checks, dialogue `pa` |
+| NPC generators | 1-2 | 201-202 | NPC generator data, script generator actions |
+| AI packet | 101 | 102 | `gameai.mes`, objects |
+| Lighting schemes | 3-4 | 11-12 `Time Outside Dungeon`, `Time Ruins` | `Lighting Schemes.mes`, `rules\Time *.mes`, sectors |
+| Town maps | 1-17 | 159-175 `Time <name>` | `townmap.mes`, sectors, `townmap\Time <name>\` |
+| Slides | 2-5 | 104-107 | `slide.mes`, `slide\tm_*.bmp` |
+
+Why the new kinds: object names are numbers into `description.mes`, and Time's names fall on
+Arcanum's own; the NPC generator state is one array of 256 for the whole game, saved with it,
+and Arcanum uses ids 1-21; Arcanum's lighting schemes 3 and 4 are its own. Town maps get a
+`Time ` prefix because Time's names would share Arcanum's town map folders and fog files
+(`Save\Current\<name>.tmf`). Left out: scripts 997-999 and the shop map (only a holding map
+for the shopkeepers' stock at module start).
+
+- `remaster/tools/modules/time.remap`: the map converter's rules. New rule kinds `name`
+  (`OBJ_F_NAME` of every object), `gen` (the generator id, bits 19-26 of an NPC's generator
+  data) and `light` (the lighting scheme in each sector's header).
+- `remaster/tools/modules/Convert-TimeData.ps1`: scripts, dialogues and message files. The
+  script renumbering in `ModuleLib.ps1` knows names (`SCT_OBJ_IS_NAMED`,
+  `SCT_OBJ_HAS_ITEM_NAMED`, `SAT_DESTROY_ITEM_NAMED`), generators (`SCT_MONSTERGEN_DISABLED`,
+  `SAT_TOGGLE_MONSTER_GENERATOR`) and books (`SAT_WRITTEN_UI_START_BOOK`).
+  `Repair-SlidePalette` (the 256-colour fix of Dusty Dunes' credits) is in `ModuleLib.ps1`
+  now; Time's slides need it as well.
+- `Build-ModulesMod.ps1` runs it and converts the three maps; `Pack-VormantownMod.ps1` takes
+  `-TownmapPrefix` (one per town map module) and renames the town map folders and files with
+  it. 43 MB, 23,137 files.
+- Way in: the Tarant captain's fare line offers a third destination, "the town by the ruins"
+  (200 coin), landing at the module's start (486,54 in `time present`).
+- Way out: the module's own captain (script 155, in all three maps) sails the player back to
+  the Tarant docks for 200 coin. In the module he had no dialogue.
+- Endings (script 185): the module ended the game with one of three slides. The good ending
+  (flags 38 and 40 unset) shows its slide, then takes the player back to the Tarant docks
+  (`SAT_CALL_SCRIPT_IN` 20 ms later: a teleport in the same script drops the slide event,
+  which is not kept over a map change). The two bad endings show their slide and "The End" and
+  end the game, as the module did: the story stops there. Flag 44 lets it run once.
+- New script action `SAT_REMASTER_END_GAME_SLIDES` (1001): shows the queued slides
+  (`slide_ui_play_queued(true)`: no sound or fade back) and goes to the main menu as
+  `SAT_END_GAME` does, but without the end-game script 997, which in Arcanum is the main
+  story's.
+- Enemy scaling covers the three Time maps: with a level 11 character, 188 enemies raised in
+  the present, 152 in the past.
+- Checked in the game: Tarant captain → Time (fare taken, followers along); Time's captain →
+  Tarant; the portal to the past; Darren's way to the future; Little Joe's dialogue with its
+  quest conditions; the grave with the last quest done → good ending slide → Tarant docks,
+  once; a bad ending → slide → main menu; no errors in the debug log on the Time maps.
+  Vormantown's and Dusty Dunes' converted data is byte for byte what it was, and both their
+  ending slides still play. The save test passes with and without the archive, and saves made
+  with the previous build load in this one.
 
 ## Save compatibility test
 

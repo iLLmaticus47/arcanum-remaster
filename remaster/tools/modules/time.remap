@@ -1,0 +1,14 @@
+# Time map conversion rules for -vtconvert (see Convert-TimeData.ps1 and
+# REMASTER.md, "Time integration").
+# <kind> <first> <last> <delta> [<written subtype>]
+desc 30000 30035 1887       # module descriptions -> 31887-31922
+written 1010 1010 910 1     # Darren's note (gamenote.mes) -> 1920
+townmap 1 17 158            # -> 159-175
+script 1 50 150             # -> 151-200
+map 5001 5003 82            # Present, Past, Future -> 5083-5085
+ai 101 101 1                # -> 102 (Dusty Dunes has 101)
+name 4201 4201 15800        # the mysterious scroll -> 20001
+name 6401 6401 13601        # -> 20002
+name 6721 6722 13282        # Darren, the mayor -> 20003-20004
+gen 1 2 200                 # monster generators -> 201-202
+light 3 4 8                 # light schemes -> 11-12

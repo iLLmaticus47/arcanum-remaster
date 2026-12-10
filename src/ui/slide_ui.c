@@ -160,8 +160,12 @@ void slide_ui_start(int type)
  * to the game, which goes on (`SAT_REMASTER_PLAY_SLIDES`). The same slideshow
  * as `slide_ui_start`, without its script and without ending the game: the
  * map's music stops while the slides play and comes back afterwards.
+ *
+ * With `end_game` (`SAT_REMASTER_END_GAME_SLIDES`) the game ends instead: the
+ * screen stays faded out for the caller, which resets the game, as after
+ * `slide_ui_start`.
  */
-void slide_ui_play_queued(void)
+void slide_ui_play_queued(bool end_game)
 {
     TigWindowData window_data;
     tig_window_handle_t window_handle;
@@ -170,6 +174,9 @@ void slide_ui_play_queued(void)
     int index;
 
     if (slide_ui_queue_size == 0) {
+        if (end_game) {
+            slide_ui_fade_out();
+        }
         return;
     }
 
@@ -197,7 +204,11 @@ void slide_ui_play_queued(void)
     hrp_apply(&(window_data.rect), GRAVITY_CENTER_HORIZONTAL | GRAVITY_CENTER_VERTICAL);
 
     if (tig_window_create(&window_data, &window_handle) == TIG_OK) {
-        gsound_schemes_pause(25);
+        if (end_game) {
+            gsound_stop_all(25);
+        } else {
+            gsound_schemes_pause(25);
+        }
         tig_mouse_hide();
         sound_handle = gsound_play_music_indefinitely("sound\\music\\DwarvenMusic.mp3", 25);
 
@@ -212,15 +223,21 @@ void slide_ui_play_queued(void)
         if (backdrop_handle != TIG_WINDOW_HANDLE_INVALID) {
             tig_window_destroy(backdrop_handle);
         }
-        gsound_schemes_resume();
+        if (!end_game) {
+            gsound_schemes_resume();
+        }
 
         tig_mouse_show();
-        gamelib_redraw();
+        if (!end_game) {
+            gamelib_redraw();
+        }
         tig_window_display();
     }
 
     slide_ui_queue_clear();
-    slide_ui_fade_in();
+    if (!end_game) {
+        slide_ui_fade_in();
+    }
     slide_ui_active = false;
 }
 

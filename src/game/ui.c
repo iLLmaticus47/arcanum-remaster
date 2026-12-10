@@ -582,11 +582,12 @@ void ui_queue_slide(int slide)
     }
 }
 
-// REMASTER: Shows the queued slides, then the game goes on.
-void ui_play_slides(void)
+// REMASTER: Shows the queued slides, then the game goes on (with
+// `end_game`, it ends).
+void ui_play_slides(bool end_game)
 {
     if (ui_callbacks.play_slides != NULL) {
-        ui_callbacks.play_slides();
+        ui_callbacks.play_slides(end_game);
     }
 }
 

@@ -295,6 +295,10 @@ typedef enum ScriptActionType {
     // the game (`SAT_END_GAME_AND_PLAY_SLIDES` ends it). Far from the original
     // actions so that upstream additions can never take its number.
     SAT_REMASTER_PLAY_SLIDES = 1000,
+    // REMASTER: Shows the slides queued with `SAT_QUEUE_SLIDE` and ends the
+    // game without the end-game script 997 (a module's bad ending: script 997
+    // is Arcanum's and would queue Arcanum's ending slides).
+    SAT_REMASTER_END_GAME_SLIDES = 1001,
 } ScriptActionType;
 
 typedef void (*ScriptStartDialogFunc)(int64_t pc_obj, int64_t npc_obj, int script_num, int script_line, int num);

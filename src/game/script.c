@@ -2738,7 +2738,11 @@ int script_execute_action(ScriptAction* action, int line, ScriptState* state)
     }
     case SAT_REMASTER_PLAY_SLIDES:
         // REMASTER: Slides without ending the game (Vormantown's ending).
-        ui_play_slides();
+        ui_play_slides(false);
+        return NEXT;
+    case SAT_REMASTER_END_GAME_SLIDES:
+        // REMASTER: A module's bad ending: its slides, then the main menu.
+        ui_play_slides(true);
         return NEXT;
     case SAT_SET_ROTATION: {
         int64_t obj = script_get_obj(action->op_type[0], action->op_value[0], state);

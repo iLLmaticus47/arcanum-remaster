@@ -108,6 +108,22 @@ function Merge-Mes($moduleIndex, [string] $name, $ranges, [string] $label, [stri
     "{0}: {1} entries" -f $name, $lines.Count
 }
 
+# A slide BMP with fewer than 256 palette colours (biClrUsed 1-255) gets the
+# full 256 entries: the game's BMP loader does not show it otherwise.
+function Repair-SlidePalette([byte[]] $bmp) {
+    $used = [BitConverter]::ToInt32($bmp, 46)
+    if ([BitConverter]::ToInt16($bmp, 28) -ne 8 -or $used -le 0 -or $used -ge 256) { return ,$bmp }
+    $palEnd = 14 + [BitConverter]::ToInt32($bmp, 14) + 4 * $used
+    $pad = 4 * (256 - $used)
+    $fixed = New-Object byte[] ($bmp.Length + $pad)
+    [Array]::Copy($bmp, 0, $fixed, 0, $palEnd)
+    [Array]::Copy($bmp, $palEnd, $fixed, $palEnd + $pad, $bmp.Length - $palEnd)
+    [BitConverter]::GetBytes([int]$fixed.Length).CopyTo($fixed, 2)
+    [BitConverter]::GetBytes([int]([BitConverter]::ToInt32($bmp, 10) + $pad)).CopyTo($fixed, 10)
+    [BitConverter]::GetBytes([int]0).CopyTo($fixed, 46)
+    return ,$fixed
+}
+
 # --- Scripts -----------------------------------------------------------------
 # 64-byte header, then 0x84-byte lines: condition, action, else action, each
 # = type (int) + 8 operand types (bytes) + 8 operand values (ints).
@@ -121,6 +137,7 @@ $script:SAT_FADE_AND_TELEPORT = 102
 $script:SAT_QUEUE_SLIDE = 131
 $script:SAT_END_GAME_AND_PLAY_SLIDES = 132
 $script:SAT_REMASTER_PLAY_SLIDES = 1000
+$script:SAT_REMASTER_END_GAME_SLIDES = 1001
 $script:SCT_OBJ_WITHIN_RANGE = 34
 
 function Get-OpTypes() {
@@ -142,7 +159,8 @@ function Get-OpTypes() {
 
 # Rewrites a script's global numbers. $rules: kind -> @(@(first, last, delta), ...)
 # Kinds: gflag (flag numbers and global flag operands), quest, script, map,
-# bless, slide. Returns the number of values changed.
+# bless, curse, slide, name (object names), gen (monster generators), book.
+# Returns the number of values changed.
 function Update-ScriptNumbers([byte[]] $b, $rules, $ops) {
     if (-not $script:numberOps) {
         $script:numberOps = @{ cond = @{}; act = @{} }
@@ -160,6 +178,11 @@ function Update-ScriptNumbers([byte[]] $b, $rules, $ops) {
         foreach ($n in 'SAT_QUEUE_SLIDE') { $numberOps.act[$ops[$n]] = ,@(0, 'slide') }
         $numberOps.act[$ops['SAT_TELEPORT']] = ,@(1, 'map')
         $numberOps.act[$ops['SAT_FADE_AND_TELEPORT']] = ,@(4, 'map')
+        foreach ($n in 'SCT_OBJ_IS_NAMED', 'SCT_OBJ_HAS_ITEM_NAMED') { $numberOps.cond[$ops[$n]] = ,@(1, 'name') }
+        $numberOps.act[$ops['SAT_DESTROY_ITEM_NAMED']] = ,@(0, 'name')
+        $numberOps.cond[$ops['SCT_MONSTERGEN_DISABLED']] = ,@(0, 'gen')
+        $numberOps.act[$ops['SAT_TOGGLE_MONSTER_GENERATOR']] = ,@(0, 'gen')
+        $numberOps.act[$ops['SAT_WRITTEN_UI_START_BOOK']] = ,@(0, 'book')
     }
     $changed = 0
     $count = [BitConverter]::ToInt32($b, 52)
