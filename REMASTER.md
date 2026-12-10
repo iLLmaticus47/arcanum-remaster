@@ -42,7 +42,13 @@ source (32-bit).
   original does (checked in the original executable at 0x571AA0). Targeted scrolls were not
   affected. Resurrect on a follower with tech aptitude still fails as often as in the
   original: aptitude counts as magic resistance (Magnus, at -60, resists 60% of the time),
-  and a resisted scroll is used up with only a small visual effect.
+  and a resisted scroll is used up.
+- A resisted spell is now reported. The original only played a small effect on the target,
+  so a resisted spell or scroll looked like it did nothing. For every critter that resists
+  (magic resistance, which includes tech aptitude, or the spell's saving throw), "<name>
+  resisted the spell." goes to the message window and its history, and "Resisted" floats
+  over the target when text floaters are on (`magictech_notify_resisted`, called where
+  `magictech_process` hands a resisted target to `sub_45A520`).
 - Faster drawing in busy scenes (combat, spell effects, coloured lights), measured with a
   sampling profiler:
   - Art cache lookups go by art id (`tig_art_id_map` in `art.c`) instead of building the

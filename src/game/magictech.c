@@ -36,6 +36,7 @@
 #include "game/stat.h"
 #include "game/target.h"
 #include "game/teleport.h"
+#include "game/tf.h"
 #include "game/tile.h"
 #include "game/tile_script.h"
 #include "game/timeevent.h"
@@ -54,6 +55,7 @@ typedef struct MagicTechSummonTable {
     /* 0008 */ int type;
 } MagicTechSummonTable;
 
+static void magictech_notify_resisted(int64_t target_obj); // REMASTER
 static bool magictech_run_info_save(MagicTechRunInfo* run_info, TigFile* stream);
 static bool magictech_run_info_load(MagicTechRunInfo* run_info, TigFile* stream);
 static bool sub_44FE30(int a1, const char* path, int a3);
@@ -2294,6 +2296,7 @@ void magictech_process(void)
                     }
                 } else {
                     sub_45A520(magictech_cur_run_info->parent_obj.obj, stru_5E6D28.target_obj);
+                    magictech_notify_resisted(stru_5E6D28.target_obj); // REMASTER
                 }
             }
         }
@@ -7235,6 +7238,33 @@ void sub_45A520(int64_t a1, int64_t a2)
     (void)a1;
 
     magictech_fx_add(a2, MAGICTECH_FX_RESURRECT);
+}
+
+// REMASTER: Tells the player that a critter resisted a spell (magic
+// resistance, which includes tech aptitude, or the spell's saving throw).
+// The original only played a small effect on the target, so a resisted spell
+// or scroll looked like it did nothing. Now "<name> resisted the spell." goes
+// to the message window and its history, and "Resisted" floats over the
+// target when text floaters are on (Options).
+static void magictech_notify_resisted(int64_t target_obj)
+{
+    char name[2000];
+    char str[2100];
+    UiMessage ui_message;
+
+    if (target_obj == OBJ_HANDLE_NULL
+        || !obj_type_is_critter(obj_field_int32_get(target_obj, OBJ_F_TYPE))) {
+        return;
+    }
+
+    tf_add(target_obj, TF_TYPE_WHITE, "Resisted");
+
+    object_examine(target_obj, player_get_local_pc_obj(), name);
+    snprintf(str, sizeof(str), "%s resisted the spell.", name);
+    tig_debug_printf("magictech: %s\n", str);
+    ui_message.type = UI_MSG_TYPE_EXCLAMATION;
+    ui_message.str = str;
+    ui_display_msg(&ui_message);
 }
 
 // 0x45A540
