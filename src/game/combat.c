@@ -29,6 +29,7 @@
 #include "game/player.h"
 #include "game/proto.h"
 #include "game/random.h"
+#include "game/rarity.h"
 #include "game/reaction.h"
 #include "game/resistance.h"
 #include "game/script.h"
@@ -1703,7 +1704,10 @@ void combat_dmg(CombatContext* combat)
 
         int64_t weapon_obj = combat_critter_weapon(combat->target_obj);
         if (weapon_obj != OBJ_HANDLE_NULL) {
-            if ((obj_field_int32_get(weapon_obj, OBJ_F_FLAGS) & OF_INVULNERABLE) != 0) {
+            // REMASTER: Divine weapons are indestructible, like invulnerable
+            // ones (see `rarity_is_indestructible`).
+            if ((obj_field_int32_get(weapon_obj, OBJ_F_FLAGS) & OF_INVULNERABLE) != 0
+                || rarity_is_indestructible(weapon_obj)) {
                 dam_flags &= ~(CDF_EXPLODE_WEAPON | CDF_DESTROY_WEAPON | CDF_DAMAGE_WEAPON);
             }
 
@@ -1983,6 +1987,11 @@ void combat_apply_weapon_wear(CombatContext* combat)
     }
 
     if (combat->skill != SKILL_MELEE) {
+        return;
+    }
+
+    // REMASTER: Divine weapons do not wear.
+    if (rarity_is_indestructible(combat->weapon_obj)) {
         return;
     }
 

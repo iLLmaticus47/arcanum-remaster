@@ -23,6 +23,7 @@
 #include "game/player.h"
 #include "game/portal.h"
 #include "game/proto.h"
+#include "game/rarity.h"
 #include "game/reaction.h"
 #include "game/resistance.h"
 #include "game/roof.h"
@@ -1602,6 +1603,12 @@ int object_hp_adj_set(int64_t obj, int value)
 // 0x43D510
 int object_hp_damage_get(int64_t obj)
 {
+    // REMASTER: Divine weapons are always in perfect condition, even when a
+    // save holds damage from before (see `rarity_is_indestructible`).
+    if (rarity_is_indestructible(obj)) {
+        return 0;
+    }
+
     return obj_field_int32_get(obj, OBJ_F_HP_DAMAGE);
 }
 
@@ -1611,6 +1618,11 @@ int object_hp_damage_set(int64_t obj, int value)
     int obj_type;
 
     if (value < 0) {
+        value = 0;
+    }
+
+    // REMASTER: Divine weapons take no damage.
+    if (rarity_is_indestructible(obj)) {
         value = 0;
     }
 
@@ -2545,6 +2557,11 @@ void object_bust(int64_t obj, int64_t triggerer_obj)
     int sound_id;
 
     if ((obj_field_int32_get(obj, OBJ_F_FLAGS) & OF_DESTROYED) != 0) {
+        return;
+    }
+
+    // REMASTER: Divine weapons cannot be broken.
+    if (rarity_is_indestructible(obj)) {
         return;
     }
 

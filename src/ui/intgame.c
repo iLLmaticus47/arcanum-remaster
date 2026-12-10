@@ -7566,10 +7566,16 @@ void intgame_examine_item(int64_t pc_obj, int64_t item_obj, char* str)
             || obj_type == OBJ_TYPE_ARMOR
             || (obj_type == OBJ_TYPE_GENERIC
                 && (obj_field_int32_get(item_obj, OBJ_F_GENERIC_FLAGS) & 0x20) != 0)) {
-            snprintf(buffer, sizeof(buffer),
-                "%d/%d",
-                object_hp_current(item_obj),
-                object_hp_max(item_obj));
+            // REMASTER: Divine weapons show "Indestructible" instead of their
+            // hit points.
+            if (rarity_is_indestructible(item_obj)) {
+                SDL_strlcpy(buffer, "Indestructible", sizeof(buffer));
+            } else {
+                snprintf(buffer, sizeof(buffer),
+                    "%d/%d",
+                    object_hp_current(item_obj),
+                    object_hp_max(item_obj));
+            }
             intgame_message_window_write_text(intgame_rotwin_text_frame[intgame_iso_window_type].window_handle,
                 buffer,
                 &stru_5C70F8,
@@ -8142,7 +8148,12 @@ static int intgame_item_tooltip_details(int64_t pc_obj, int64_t item_obj, int ob
     // Condition, weight and complexity.
     if (obj_type == OBJ_TYPE_WEAPON || obj_type == OBJ_TYPE_ARMOR) {
         int hp_max = object_hp_max(item_obj);
-        if (hp_max > 0) {
+        if (rarity_is_indestructible(item_obj)) {
+            // REMASTER: Divine weapons have no condition to show.
+            cnt = intgame_item_tooltip_add(lines, cnt, max,
+                intgame_rarity_flare12_fonts[ITEM_RARITY_DIVINE],
+                "Indestructible");
+        } else if (hp_max > 0) {
             int hp = object_hp_current(item_obj);
             cnt = intgame_item_tooltip_add(lines, cnt, max,
                 hp * 3 < hp_max ? intgame_flare12_red_font : intgame_flare12_gray_font,

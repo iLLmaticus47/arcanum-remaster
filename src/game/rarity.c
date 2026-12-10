@@ -90,11 +90,33 @@ void rarity_unload(void)
     rarity_num_entries = 0;
 }
 
-ItemRarity rarity_get(int64_t item_obj)
+// Tier of the item's description, whether or not it is identified.
+static ItemRarity rarity_lookup(int64_t item_obj)
 {
     RarityEntry key;
     RarityEntry* found;
 
+    key.description = obj_field_int32_get(item_obj, OBJ_F_DESCRIPTION);
+    found = bsearch(&key, rarity_entries, rarity_num_entries, sizeof(*rarity_entries), rarity_compare);
+
+    return found != NULL ? found->rarity : ITEM_RARITY_NONE;
+}
+
+bool rarity_is_indestructible(int64_t item_obj)
+{
+    if (item_obj == OBJ_HANDLE_NULL || rarity_num_entries == 0) {
+        return false;
+    }
+
+    if (obj_field_int32_get(item_obj, OBJ_F_TYPE) != OBJ_TYPE_WEAPON) {
+        return false;
+    }
+
+    return rarity_lookup(item_obj) == ITEM_RARITY_DIVINE;
+}
+
+ItemRarity rarity_get(int64_t item_obj)
+{
     if (item_obj == OBJ_HANDLE_NULL || rarity_num_entries == 0) {
         return ITEM_RARITY_NONE;
     }
@@ -109,10 +131,7 @@ ItemRarity rarity_get(int64_t item_obj)
         return ITEM_RARITY_NONE;
     }
 
-    key.description = obj_field_int32_get(item_obj, OBJ_F_DESCRIPTION);
-    found = bsearch(&key, rarity_entries, rarity_num_entries, sizeof(*rarity_entries), rarity_compare);
-
-    return found != NULL ? found->rarity : ITEM_RARITY_NONE;
+    return rarity_lookup(item_obj);
 }
 
 const char* rarity_name(ItemRarity rarity)
