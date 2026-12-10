@@ -133,13 +133,18 @@ source (32-bit).
 - Divine items are priceless: the tooltip shows "Value: Priceless" and merchants neither
   buy nor sell them (the barter screen refuses the trade). This is engine logic, so item
   data and saves are unchanged.
-- Divine weapons are indestructible (`rarity_is_indestructible`, identified or not): they
-  take no hit point damage (`object_hp_damage_set` stores 0, `object_hp_damage_get` reads 0,
-  so damage held by an old save is ignored), do not wear in melee, cannot be broken
-  (`object_bust`) and are spared by the critical hit/miss results that damage, destroy or
-  explode a weapon (same check as `OF_INVULNERABLE` in `combat.c`). Their condition is
-  always full, so they add no critical miss chance, keep their full price and need no repair.
-  The tooltip and the item panel show "Indestructible" instead of the hit points.
+- Divine weapons and armor are indestructible (`rarity_is_indestructible`, identified or
+  not): they take no hit point damage (`object_hp_damage_set` stores 0,
+  `object_hp_damage_get` reads 0, so damage held by an old save is ignored), weapons do not
+  wear in melee, nothing can break them (`object_bust`), and they are spared by the critical
+  results that damage armor or damage, destroy or explode a weapon (for weapons the same check
+  as `OF_INVULNERABLE` in `combat.c`). Their condition is always full, so they add no
+  critical miss chance, keep their full price and need no repair. The tooltip and the item
+  panel show "Indestructible" instead of the hit points.
+- Dev switch `ARCANUM_DEV_TAKE=<description>` (remaster_vtdump.c) moves every item with that
+  description on the save's map into the player's inventory, as picking it up would, so the
+  item leaves its place in the world. It runs before `ARCANUM_DEV_TELEPORT`: teleport to the
+  item's map and quick save, then load that save with TAKE and a teleport back.
 - Forgiving item drop: a dragged item goes where its picture is (rounded to the nearest cells)
   or to the nearest free spot around it, instead of only the cell under the cursor tip.
   Paperdoll and hotkey slots work as before.

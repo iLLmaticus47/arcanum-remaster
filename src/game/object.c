@@ -1603,7 +1603,7 @@ int object_hp_adj_set(int64_t obj, int value)
 // 0x43D510
 int object_hp_damage_get(int64_t obj)
 {
-    // REMASTER: Divine weapons are always in perfect condition, even when a
+    // REMASTER: Divine weapons and armor are always in perfect condition, even when a
     // save holds damage from before (see `rarity_is_indestructible`).
     if (rarity_is_indestructible(obj)) {
         return 0;
@@ -1621,7 +1621,7 @@ int object_hp_damage_set(int64_t obj, int value)
         value = 0;
     }
 
-    // REMASTER: Divine weapons take no damage.
+    // REMASTER: Divine weapons and armor take no damage.
     if (rarity_is_indestructible(obj)) {
         value = 0;
     }
@@ -2560,7 +2560,7 @@ void object_bust(int64_t obj, int64_t triggerer_obj)
         return;
     }
 
-    // REMASTER: Divine weapons cannot be broken.
+    // REMASTER: Divine weapons and armor cannot be broken.
     if (rarity_is_indestructible(obj)) {
         return;
     }

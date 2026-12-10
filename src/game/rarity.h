@@ -26,8 +26,8 @@ void rarity_unload(void);
 ItemRarity rarity_get(int64_t item_obj);
 const char* rarity_name(ItemRarity rarity);
 
-// REMASTER: Divine weapons cannot be damaged, broken or destroyed. This holds
-// whether or not the weapon is identified.
+// REMASTER: Divine weapons and armor cannot be damaged, broken or destroyed.
+// This holds whether or not the item is identified.
 bool rarity_is_indestructible(int64_t item_obj);
 
 #endif /* GAME_RARITY_H_ */

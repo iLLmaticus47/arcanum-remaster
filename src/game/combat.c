@@ -1674,7 +1674,9 @@ void combat_dmg(CombatContext* combat)
 
         if ((dam_flags & CDF_DAMAGE_ARMOR) != 0) {
             int64_t armor_obj = combat_critter_armor(combat->target_obj, combat->hit_loc);
-            if (armor_obj != OBJ_HANDLE_NULL) {
+            // REMASTER: Divine armor is indestructible (see
+            // `rarity_is_indestructible`).
+            if (armor_obj != OBJ_HANDLE_NULL && !rarity_is_indestructible(armor_obj)) {
                 object_hp_damage_set(armor_obj, object_hp_damage_get(armor_obj) + 10);
 
                 if (object_hp_current(armor_obj) > 0) {

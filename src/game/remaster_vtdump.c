@@ -25,6 +25,8 @@
 #include "game/ai.h"
 #include "game/combat.h"
 #include "game/critter.h"
+#include "game/item.h"
+#include "game/map.h"
 #include "game/obj_id.h"
 #include "game/object.h"
 #include "game/proto.h"
@@ -970,6 +972,9 @@ bool remaster_vtconvert(const char* src_dir, const char* dst_dir, const char* re
 // module's enemies are kept at (module 0 Vormantown, 1 Dusty Dunes, 2 Time,
 // 3 Hellgate, 4 Buried Secrets, 5 Lost Dungeon of Souls; level 0: the level
 // of the next arrival), e.g. to set it in a save made before the rule.
+// `ARCANUM_DEV_TAKE=<description>` moves every item with that description
+// number on the save's map into the player's inventory (before
+// ARCANUM_DEV_TELEPORT, so the same run can go back to where the player was).
 // -----------------------------------------------------------------------------
 
 static void remaster_dev_clear(bool kill)
@@ -1050,6 +1055,63 @@ static void remaster_dev_clear(bool kill)
         stat_base_get(pc_obj, STAT_EXPERIENCE_POINTS));
 }
 
+// Moves every item with description `description` on the current map (lying
+// on the ground, in a container or carried by an NPC) into the player's
+// inventory, as picking it up would. The item leaves the world for good: the
+// save keeps it as the player's. Also logs where the player is, to teleport
+// back afterwards.
+static void remaster_dev_take(int description)
+{
+    int64_t pc_obj = player_get_local_pc_obj();
+    int64_t pc_loc;
+    int64_t obj;
+    int64_t parent_obj;
+    int64_t loc;
+    int iter;
+    int found = 0;
+
+    if (pc_obj == OBJ_HANDLE_NULL) {
+        return;
+    }
+
+    pc_loc = obj_field_int64_get(pc_obj, OBJ_F_LOCATION);
+    tig_debug_printf("dev take: player on map %d at %d,%d\n",
+        map_current_map() + 4999,
+        (int)location_get_x(pc_loc),
+        (int)location_get_y(pc_loc));
+
+    if (obj_inst_first(&obj, &iter)) {
+        do {
+            if (!item_is_item(obj)
+                || (obj_field_int32_get(obj, OBJ_F_FLAGS) & OF_DESTROYED) != 0
+                || obj_field_int32_get(obj, OBJ_F_DESCRIPTION) != description) {
+                continue;
+            }
+
+            if (item_parent(obj, &parent_obj) && parent_obj == pc_obj) {
+                tig_debug_printf("dev take: %d is already the player's\n", description);
+                found++;
+                continue;
+            }
+
+            loc = item_parent(obj, &parent_obj)
+                ? obj_field_int64_get(parent_obj, OBJ_F_LOCATION)
+                : obj_field_int64_get(obj, OBJ_F_LOCATION);
+            tig_debug_printf("dev take: %d at %d,%d (%s): %s\n",
+                description,
+                (int)location_get_x(loc),
+                (int)location_get_y(loc),
+                item_parent(obj, NULL) ? "carried or in a container" : "on the ground",
+                item_transfer(obj, pc_obj) ? "taken" : "failed");
+            found++;
+        } while (obj_inst_next(&obj, &iter));
+    }
+
+    if (found == 0) {
+        tig_debug_printf("dev take: no item %d on this map\n", description);
+    }
+}
+
 void remaster_dev_after_autoload(void)
 {
     const char* value;
@@ -1057,6 +1119,13 @@ void remaster_dev_after_autoload(void)
     int x;
     int y;
     int num;
+
+    // Runs before ARCANUM_DEV_TELEPORT, so one run can take an item from the
+    // map the save is on and then go back to where the player was.
+    value = SDL_getenv("ARCANUM_DEV_TAKE");
+    if (value != NULL && sscanf(value, "%d", &num) == 1) {
+        remaster_dev_take(num);
+    }
 
     value = SDL_getenv("ARCANUM_DEV_TELEPORT");
     if (value != NULL && sscanf(value, "%d,%d,%d", &map, &x, &y) == 3) {

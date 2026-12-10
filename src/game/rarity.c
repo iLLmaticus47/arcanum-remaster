@@ -108,7 +108,11 @@ bool rarity_is_indestructible(int64_t item_obj)
         return false;
     }
 
-    if (obj_field_int32_get(item_obj, OBJ_F_TYPE) != OBJ_TYPE_WEAPON) {
+    switch (obj_field_int32_get(item_obj, OBJ_F_TYPE)) {
+    case OBJ_TYPE_WEAPON:
+    case OBJ_TYPE_ARMOR:
+        break;
+    default:
         return false;
     }
 
