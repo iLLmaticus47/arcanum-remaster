@@ -36,6 +36,13 @@ source (32-bit).
 - Fix: scripts set a lock state, not a bool (`object_locked_set`). As in the original, 1 locks,
   0 unlocks until the door relocks an hour later and 2 unlocks for good. The bool turned 2 into
   "lock", so the guard at Gilbert Bates' estate locked the door when he let the player in.
+- Fix: scrolls and other magick items whose spell needs no target (Sense Invisible/Traps,
+  Exiting and the like) did nothing when used. `item_ui_activate` called `spell_ui_apply`,
+  which casts the spell last picked in the spell book, instead of `item_ui_apply` as the
+  original does (checked in the original executable at 0x571AA0). Targeted scrolls were not
+  affected. Resurrect on a follower with tech aptitude still fails as often as in the
+  original: aptitude counts as magic resistance (Magnus, at -60, resists 60% of the time),
+  and a resisted scroll is used up with only a small visual effect.
 - Faster drawing in busy scenes (combat, spell effects, coloured lights), measured with a
   sampling profiler:
   - Art cache lookups go by art id (`tig_art_id_map` in `art.c`) instead of building the
@@ -304,6 +311,11 @@ Way in and way out (also done by `Convert-VormantownData.ps1`):
   by number (1-based) or by the start of its text (`dialog_ui_dev_pick`), and logs the options,
   each choice and the reply: dialog options take only mouse
   clicks, and clicks posted to the game window are ignored.
+- Developer switch: `ARCANUM_DEV_USE_ITEM=<name>[@<x>,<y>]` has the player use the first
+  inventory item whose name starts with `<name>`, as a right-click would (`item_ui_dev_use`),
+  then, with a tile, applies the targeting cursor to the critter (alive or dead) nearest to it.
+  `!` after the tile first moves that critter next to the player, `#` first kills it (to test
+  Resurrect). Without the item, it logs the inventory.
 - The captain's refusal checked in the game this way: the Tarant captain moved to the Ashbury
   docks answers the Vormantown question with "I don't sail there from this port. Ships for
   Vormantown leave from the Tarant docks.", "Then let us speak of something else" goes back to

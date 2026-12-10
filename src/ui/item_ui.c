@@ -1,11 +1,16 @@
 #include "ui/item_ui.h"
 
+#include <stdio.h>
+#include <string.h>
+
 #include "game/anim.h"
 #include "game/combat.h"
 #include "game/critter.h"
 #include "game/item.h"
 #include "game/magictech.h"
+#include "game/location.h"
 #include "game/mt_item.h"
+#include "game/object.h"
 #include "game/obj.h"
 #include "game/player.h"
 #include "game/skill.h"
@@ -106,7 +111,11 @@ void item_ui_activate(int64_t owner_obj, int64_t item_obj)
             && (*tgt_ptr & TGT_TILE) == 0)
         || *tgt_ptr == TGT_OBJ_RADIUS) {
         target_descriptor_set_loc(&td, obj_field_int64_get(owner_obj, OBJ_F_LOCATION));
-        spell_ui_apply(&td);
+        // REMASTER: The original (0x571AA0) applies the item here. The
+        // decompiled code called `spell_ui_apply`, which casts the spell last
+        // picked in the spell book instead, so untargeted scrolls and other
+        // magick items did nothing.
+        item_ui_apply(&td);
         return;
     }
 
@@ -242,4 +251,120 @@ void item_ui_apply(TargetDescriptor* td)
     }
 
     item_ui_deactivate();
+}
+
+// REMASTER: Developer switch `ARCANUM_DEV_USE_ITEM=<name>[@<x>,<y>]` (see
+// main.c): the player uses the first item in their inventory whose name starts
+// with <name>, as a right-click on it would (`item_ui_activate`); with
+// `@<x>,<y>` the targeting cursor is then applied to the critter (alive or
+// dead) nearest to that tile, as a click on it would (`item_ui_apply`).
+// A `!` after the tile first moves that critter two tiles from the player, a
+// `#` first kills it (to test resurrection), e.g. `Scroll of Resurrect@x,y!#`.
+// Without the item, the inventory is logged.
+bool item_ui_dev_use(const char* spec)
+{
+    int64_t pc_obj;
+    int64_t item_obj = OBJ_HANDLE_NULL;
+    int64_t target_obj = OBJ_HANDLE_NULL;
+    const char* at;
+    size_t len;
+    int cnt;
+    int idx;
+    char name[2000];
+
+    pc_obj = player_get_local_pc_obj();
+    if (pc_obj == OBJ_HANDLE_NULL) {
+        return false;
+    }
+
+    at = strchr(spec, '@');
+    len = at != NULL ? (size_t)(at - spec) : strlen(spec);
+
+    cnt = obj_field_int32_get(pc_obj, OBJ_F_CRITTER_INVENTORY_NUM);
+    for (idx = 0; idx < cnt; idx++) {
+        int64_t obj = obj_arrayfield_handle_get(pc_obj, OBJ_F_CRITTER_INVENTORY_LIST_IDX, idx);
+        object_examine(obj, pc_obj, name);
+        if (SDL_strncasecmp(name, spec, len) == 0) {
+            item_obj = obj;
+            break;
+        }
+    }
+
+    if (item_obj == OBJ_HANDLE_NULL) {
+        tig_debug_printf("dev use item %.*s: not in the inventory, which holds:\n", (int)len, spec);
+        for (idx = 0; idx < cnt; idx++) {
+            object_examine(obj_arrayfield_handle_get(pc_obj, OBJ_F_CRITTER_INVENTORY_LIST_IDX, idx), pc_obj, name);
+            tig_debug_printf("dev use item:   %s\n", name);
+        }
+        return false;
+    }
+
+    if (at != NULL) {
+        int x;
+        int y;
+        int64_t obj;
+        int iter;
+        int64_t best = -1;
+
+        if (sscanf(at + 1, "%d,%d", &x, &y) == 2 && obj_inst_first(&obj, &iter)) {
+            do {
+                int64_t loc;
+                int64_t d;
+
+                if (!obj_type_is_critter(obj_field_int32_get(obj, OBJ_F_TYPE))
+                    || obj == pc_obj
+                    || (obj_field_int32_get(obj, OBJ_F_FLAGS) & (OF_DESTROYED | OF_OFF)) != 0) {
+                    continue;
+                }
+
+                loc = obj_field_int64_get(obj, OBJ_F_LOCATION);
+                d = SDL_abs((int)(location_get_x(loc) - x)) + SDL_abs((int)(location_get_y(loc) - y));
+                if (d <= 6 && (best < 0 || d < best)) {
+                    best = d;
+                    target_obj = obj;
+                }
+            } while (obj_inst_next(&obj, &iter));
+        }
+
+        if (target_obj == OBJ_HANDLE_NULL) {
+            tig_debug_printf("dev use item %s: no critter near the tile\n", spec);
+            return false;
+        }
+
+        // `!` at the end: move the target two tiles from the player first.
+        if (strchr(at, '!') != NULL) {
+            int64_t pc_loc = obj_field_int64_get(pc_obj, OBJ_F_LOCATION);
+            sub_43E770(target_obj, location_make(location_get_x(pc_loc) + 2, location_get_y(pc_loc)), 0, 0);
+        }
+
+        // `#` at the end: kill the target first (to test resurrection).
+        if (strchr(at, '#') != NULL && !critter_is_dead(target_obj)) {
+            critter_kill(target_obj);
+        }
+    }
+
+    tig_debug_printf("dev use item: %s (type %d, spell %d, flags 0x%X)\n",
+        name,
+        obj_field_int32_get(item_obj, OBJ_F_TYPE),
+        mt_item_spell(item_obj, 0),
+        obj_field_int32_get(item_obj, OBJ_F_ITEM_FLAGS));
+
+    item_ui_activate(pc_obj, item_obj);
+    tig_debug_printf("dev use item: activated, mode %d\n", intgame_mode_get());
+
+    if (target_obj != OBJ_HANDLE_NULL) {
+        TargetDescriptor td;
+
+        object_examine(target_obj, pc_obj, name);
+        tig_debug_printf("dev use item: on %s (dead %d)\n", name, critter_is_dead(target_obj));
+        if (intgame_mode_get() != INTGAME_MODE_ITEM) {
+            tig_debug_printf("dev use item: no targeting cursor\n");
+            return false;
+        }
+        target_descriptor_set_obj(&td, target_obj);
+        item_ui_apply(&td);
+        tig_debug_printf("dev use item: applied, mode %d\n", intgame_mode_get());
+    }
+
+    return true;
 }

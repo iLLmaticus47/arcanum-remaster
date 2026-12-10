@@ -50,6 +50,7 @@
 #include "ui/dialog_ui.h"
 #include "ui/gameuilib.h"
 #include "ui/intgame.h"
+#include "ui/item_ui.h"
 #include "ui/iso.h"
 #include "ui/logbook_ui.h"
 #include "ui/mainmenu_ui.h"
@@ -531,6 +532,14 @@ int main(int argc, char** argv)
                 break;
             }
             picks = end != NULL ? end + 1 : NULL;
+        }
+    }
+    // REMASTER: `ARCANUM_DEV_USE_ITEM=<name>[@<x>,<y>]` uses an inventory item
+    // as the item UI would (see `item_ui_dev_use`).
+    {
+        const char* use_item = SDL_getenv("ARCANUM_DEV_USE_ITEM");
+        if (use_item != NULL && *use_item != '\0') {
+            item_ui_dev_use(use_item);
         }
     }
 
