@@ -178,8 +178,9 @@ function Update-ScriptNumbers([byte[]] $b, $rules, $ops) {
         foreach ($n in 'SAT_QUEUE_SLIDE') { $numberOps.act[$ops[$n]] = ,@(0, 'slide') }
         $numberOps.act[$ops['SAT_TELEPORT']] = ,@(1, 'map')
         $numberOps.act[$ops['SAT_FADE_AND_TELEPORT']] = ,@(4, 'map')
-        foreach ($n in 'SCT_OBJ_IS_NAMED', 'SCT_OBJ_HAS_ITEM_NAMED') { $numberOps.cond[$ops[$n]] = ,@(1, 'name') }
+        foreach ($n in 'SCT_OBJ_IS_NAMED', 'SCT_OBJ_HAS_ITEM_NAMED', 'SCT_OBJ_IS_WIELDING_ITEM') { $numberOps.cond[$ops[$n]] = ,@(1, 'name') }
         $numberOps.act[$ops['SAT_DESTROY_ITEM_NAMED']] = ,@(0, 'name')
+        $numberOps.act[$ops['SAT_RENAME']] = ,@(1, 'name')
         $numberOps.cond[$ops['SCT_MONSTERGEN_DISABLED']] = ,@(0, 'gen')
         $numberOps.act[$ops['SAT_TOGGLE_MONSTER_GENERATOR']] = ,@(0, 'gen')
         $numberOps.act[$ops['SAT_WRITTEN_UI_START_BOOK']] = ,@(0, 'book')

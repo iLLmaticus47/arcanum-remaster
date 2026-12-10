@@ -1,7 +1,8 @@
 <#
 .SYNOPSIS
   Builds the module integration mod (Arcanum.PATCH5) from the user's own
-  module archives: Vormantown, Dusty Dunes, Time and Hellgate.
+  module archives: Vormantown, Dusty Dunes, Time, Hellgate and Buried
+  Secrets.
 .DESCRIPTION
   Runs every step from scratch, in order (each data converter adds to the
   files the one before it wrote):
@@ -9,8 +10,9 @@
     2. Convert-DustyDunesData.ps1
     3. Convert-TimeData.ps1
     4. Convert-HellgateData.ps1
-    5. the game's map converter for each map (-vtconvert), unless -SkipMaps
-    6. Pack-VormantownMod.ps1 into <WorkDir>\Arcanum.PATCH5
+    5. Convert-BuriedSecretsData.ps1
+    6. the game's map converter for each map (-vtconvert), unless -SkipMaps
+    7. Pack-VormantownMod.ps1 into <WorkDir>\Arcanum.PATCH5
   With -Install the archive is copied to <GameDir>\modules (close the game
   first). Nothing else in the game folder is changed, except the map
   converter's output in <GameDir>\vtconvert.
@@ -38,6 +40,8 @@ if (Test-Path $out) { Remove-Item $out -Recurse -Force }
 & (Join-Path $PSScriptRoot 'Convert-TimeData.ps1') -GameDir $GameDir -OutDir $out
 "== Hellgate data"
 & (Join-Path $PSScriptRoot 'Convert-HellgateData.ps1') -GameDir $GameDir -OutDir $out
+"== Buried Secrets data"
+& (Join-Path $PSScriptRoot 'Convert-BuriedSecretsData.ps1') -GameDir $GameDir -OutDir $out
 
 # Map converter runs: source map dir, output dir, remap file (none: the
 # Vormantown rules built into the game), module; and the name the map is
@@ -49,7 +53,8 @@ $maps = @(
     @{ Src = 'present'; Dst = 'timepresent'; Remap = (Join-Path $PSScriptRoot 'time.remap'); Module = 'Time'; Name = 'time present' },
     @{ Src = 'past'; Dst = 'timepast'; Remap = (Join-Path $PSScriptRoot 'time.remap'); Module = 'Time'; Name = 'time past' },
     @{ Src = 'future'; Dst = 'timefuture'; Remap = (Join-Path $PSScriptRoot 'time.remap'); Module = 'Time'; Name = 'time future' },
-    @{ Src = 'main'; Dst = 'hellgate'; Remap = (Join-Path $PSScriptRoot 'hellgate.remap'); Module = 'Hellgate'; Name = 'hellgate' }
+    @{ Src = 'main'; Dst = 'hellgate'; Remap = (Join-Path $PSScriptRoot 'hellgate.remap'); Module = 'Hellgate'; Name = 'hellgate' },
+    @{ Src = 'mainmap'; Dst = 'buriedsecrets'; Remap = (Join-Path $PSScriptRoot 'buriedsecrets.remap'); Module = 'BuriedSecrets'; Name = 'buried secrets' }
 )
 
 if (-not $SkipMaps) {
@@ -71,7 +76,7 @@ $patch = Join-Path $WorkDir 'Arcanum.PATCH5'
 & (Join-Path $tools 'vormantown\Pack-VormantownMod.ps1') -GameDir $GameDir -ConvertedDir $out `
     -MapDir ($maps | ForEach-Object { Join-Path $GameDir "vtconvert\maps\$($_.Dst)" }) `
     -MapName ($maps | ForEach-Object { $_.Name }) `
-    -TownmapModule @('Vormantown', 'Dusty Dunes', 'Time', 'Hellgate') -TownmapPrefix @('', '', 'Time ', 'Hellgate ') -Out $patch
+    -TownmapModule @('Vormantown', 'Dusty Dunes', 'Time', 'Hellgate', 'BuriedSecrets') -TownmapPrefix @('', '', 'Time ', 'Hellgate ', 'Buried Secrets ') -Out $patch
 
 if ($Install) {
     if (Get-Process arcanum* -ErrorAction SilentlyContinue) { throw "Close the game before installing" }

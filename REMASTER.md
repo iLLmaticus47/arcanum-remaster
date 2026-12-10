@@ -551,6 +551,51 @@ Arcanum's locks use ids 1-68, so the module's key 1 would have opened them. Left
   with and without the archive, and the Hellgate saves made with the previous build load in
   this one.
 
+## Buried Secrets integration
+
+The Buried Secrets module (a temple whose high priest died and was buried with the Pnakotic
+Manuscript, which the player has been sent to fetch; undead in the cemetery and the caverns
+below) is the fifth module in the campaign, in the same patch archive. A save holds nothing new,
+so saves load both ways.
+
+Renumbering (after Hellgate's):
+
+| What | Buried Secrets | Arcanum mod | Where |
+| --- | --- | --- | --- |
+| Map | 5001 `MainMap` | 5087 `buried secrets` | `maplist.mes`, script teleports |
+| Scripts and dialogues | 1-50 | 301-350 | file names, object, tile and timed script calls |
+| Global flags | 1-3 | 50-52 (53 new) | scripts, dialogue `gf` |
+| Quest | 1000 | 1941 | `gamequest.mes`, quest logs, the tile script that gives it (1000 is one of Arcanum's) |
+| Descriptions | 30000-30020 | 31973-31993 | `gamedesc.mes`, objects |
+| Keys | 2-3 | 74-75 | `gamekey.mes`, the library safe, the cemetery gate |
+| Books | 1000, 1020 | 1740, 1760 | `gamebook.mes`: Habor's will (`SAT_WRITTEN_UI_START_BOOK` at his desk), the manuscript |
+| Note | 1000 | 1930 | `gamenote.mes` |
+| Object names | 2201, 5401 | 20005, 20006 | the Blade of the Cuisinart and the manuscript, which scripts test by name |
+| Item effect | 30000 | 31900 | `gameitemeffect.mes`, the Ronco Monster Pop-O-Matic |
+| NPC generators | 1-3 | 204-206 | the cemetery's undead |
+| Town maps | 1-3 | 182-184 `Buried Secrets <name>` | `townmap.mes`, sectors, `townmap\Buried Secrets <name>\` |
+| Slide | 2 | 109 | `slide.mes`, `slide\bs_youwin.bmp`, `sound\speech\slide\bs_youwin.mp3` |
+
+- New map converter rule kind `effect` (`OBJ_F_ITEM_DESCRIPTION_EFFECTS`, `gameitemeffect.mes`).
+  The script renumbering also moves names in `SCT_OBJ_IS_WIELDING_ITEM` (the Old One can only
+  be hurt with the blade) and `SAT_RENAME`. No earlier module's scripts change with it.
+- `remaster/tools/modules/buriedsecrets.remap` and `Convert-BuriedSecretsData.ps1`, run by
+  `Build-ModulesMod.ps1` after Hellgate's. 53.2 MB, 28,460 files.
+- Way in: the captain's second list of ports adds the temple (200 coin, landing at the module's
+  start, 2106,2075).
+- Way out: High Priest Chun (script 315), once met, tells of the ferry below the temple: 200
+  coin to the Tarant docks.
+- Ending (script 325, on the manuscript, run when it enters the player's inventory): it ended
+  the game. Now the quest is completed and the module's "You Win!" slide shown once (flag 53);
+  the manuscript is taken in any case, and the game goes on.
+- Checked in the game: captain → second list → the temple (fare taken, followers along, 15
+  enemies raised); Chun's first and later dialogues; Chun → Tarant docks (fare taken); the
+  ending slide, and nothing on a second run; the converted map dumps with every number in its
+  new range. Every other file of the archive is as before except the captain's dialogue and
+  script. The save test passes, and the module saves made with the previous build load in this
+  one. Not seen on screen: the quest's "completed" entry in the logbook (keys posted to the
+  game window do not open it).
+
 ## Save compatibility test
 
 `remaster/tools/Test-SaveRoundtrip.ps1` runs every save in the game folder through the engine

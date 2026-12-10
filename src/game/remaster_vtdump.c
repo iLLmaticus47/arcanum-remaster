@@ -422,6 +422,8 @@ bool remaster_vtdump(const char* map_dir)
 //   name     object names (OBJ_F_NAME), which scripts and dialogs test
 //   gen      monster generator ids (OBJ_F_NPC_GENERATOR_DATA bits 19-26)
 //   light    sector light schemes (Lighting Schemes.mes)
+//   effect   item effect descriptions (OBJ_F_ITEM_DESCRIPTION_EFFECTS,
+//            gameitemeffect.mes)
 // Without a remap file the Vormantown rules apply (see REMASTER.md):
 //   descriptions 30000-30039 -> 31800-31839, keys 2-3 -> 69-70,
 //   book text 1000-1021 -> 1700-1721, townmaps 1-11 -> 145-155.
@@ -440,6 +442,7 @@ typedef enum VtRemapKind {
     VT_REMAP_NAME,
     VT_REMAP_GEN,
     VT_REMAP_LIGHT,
+    VT_REMAP_EFFECT,
     VT_REMAP_KIND_COUNT,
 } VtRemapKind;
 
@@ -454,6 +457,7 @@ static const char* vtconvert_kind_names[VT_REMAP_KIND_COUNT] = {
     "name",
     "gen",
     "light",
+    "effect",
 };
 
 typedef struct VtRemap {
@@ -636,6 +640,7 @@ static void vtconvert_object(int64_t obj)
 
     if (obj_type_is_item(type)) {
         vtconvert_field(obj, proto, OBJ_F_ITEM_DESCRIPTION_UNKNOWN, VT_REMAP_DESC, -1);
+        vtconvert_field(obj, proto, OBJ_F_ITEM_DESCRIPTION_EFFECTS, VT_REMAP_EFFECT, -1);
     }
 
     if (obj_type_is_critter(type)) {
