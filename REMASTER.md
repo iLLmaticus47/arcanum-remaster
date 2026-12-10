@@ -596,6 +596,56 @@ Renumbering (after Hellgate's):
   one. Not seen on screen: the quest's "completed" entry in the logbook (keys posted to the
   game window do not open it).
 
+## Lost Dungeon of Souls integration
+
+The Lost Dungeon of Souls module (the village of Mirilor under a castle whose mistress, Lavaria,
+sends the dead to carry the villagers off; Samantha, the daughter of the player's friend
+Fernando, has been turned into a wolf) is the sixth module in the campaign, in the same patch
+archive. A save holds nothing new, so saves load both ways.
+
+Renumbering (after Buried Secrets'):
+
+| What | Lost Dungeon | Arcanum mod | Where |
+| --- | --- | --- | --- |
+| Map | 5001 `MainMap` | 5088 `lost dungeon` | `maplist.mes`, script teleports |
+| Scripts and dialogues | 1-50 | 351-400 | file names, object, tile and timed script calls |
+| Global flags | 1-7 | 54-60 (61 new) | scripts, dialogue `gf` |
+| PC flags | 1-3, 10-12 | 41-43, 50-52 | scripts, dialogue `pf` (Vormantown has 1-39) |
+| Quests | 1000-1001 | 1951-1952 | `gamequest.mes`, quest logs, dialogue `qu`, `qa`, `qb` |
+| Descriptions | 30000-30012 | 31994-32006 | `gamedesc.mes`, objects |
+| Keys | 10-40 | 76-106 | `gamekey.mes` (seven are used; the module has no names for them, so they are "Key from the Castle of Mirilor") |
+| Books | 1010-1033 | 1770-1793 | `gamebook.mes`: Fernando's book, the servant's book, Fernando's journal |
+| NPC generators | 1-2 | 207-208 | the village's undead |
+| Town maps | 1-10 | 185-194 `Lost Dungeon <name>` | `townmap.mes`, sectors, `townmap\Lost Dungeon <name>\` |
+| Slides | 1-2 | 110-111 | `slide.mes`, `slide\ld_good.bmp`, `slide\ld_bad.bmp` |
+
+- The script renumbering now also moves PC flag operands (`pflag`, in any operand slot) and the
+  script numbers in `SAT_CHANGE_SCRIPT`, `SAT_CHANGE_THIS_SCRIPT_TO_SCRIPT` and
+  `SAT_REMOVE_SCRIPT_CALL`. `Move-DialogLines` also moves the line that `jo` and `uw` go on to.
+  No earlier module's files change with it.
+- `remaster/tools/modules/lostdungeon.remap` and `Convert-LostDungeonData.ps1`, run by
+  `Build-ModulesMod.ps1` after Buried Secrets'. 59.6 MB, 31,986 files.
+- Way in: the captain's second list of ports adds Mirilor (200 coin, landing at the module's
+  start, 2145,2019).
+- Way out: the carters' road to the coast and a boat, 200 coin to the Tarant docks. Samantha
+  (script 363) tells of it from the start, in each of her menus. As a follower her menus
+  already show five options, so there the new one shows before the player has read Fernando's
+  book or after telling her what it says; in between, the option that tells her takes its
+  place. Her lines 120 and up moved by 10 to make room. The three merchants (scripts 359-361)
+  tell of it too, but they are prisoners in the castle until the player frees them. If
+  Samantha is a follower the fare goes into her inventory.
+- Ending (script 374, the door the player leaves the castle by after Lavaria): it ended the
+  game with the good slide, or the bad one if Samantha died (flag 60). Now the quest is
+  completed, the slide shown once (flag 61), and the door opens as any other.
+- Checked in the game: captain → second list → Mirilor (fare taken, followers along, 187
+  enemies raised); Samantha → Tarant docks (fare taken); her follower menus, after "wait" and
+  after "rejoin"; both ending slides, the game going on after them, and nothing on a second
+  run; the converted map dump with every number in its new range. Every other file of the
+  archive is as before except the captain's dialogue and script. The save test passes with and
+  without the mod, and the module saves made with the previous build load in this one. Not
+  seen on screen: a merchant's way out (they need freeing first), the follower menu between
+  reading the book and telling Samantha, and the quest's "completed" entry in the logbook.
+
 ## Save compatibility test
 
 `remaster/tools/Test-SaveRoundtrip.ps1` runs every save in the game folder through the engine

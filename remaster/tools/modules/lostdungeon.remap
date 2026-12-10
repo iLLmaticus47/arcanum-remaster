@@ -1,0 +1,11 @@
+# Lost Dungeon of Souls map conversion rules for -vtconvert (see
+# Convert-LostDungeonData.ps1 and REMASTER.md, "Lost Dungeon of Souls
+# integration").
+# <kind> <first> <last> <delta> [<written subtype>]
+desc 30000 30012 1994       # module descriptions -> 31994-32006
+key 10 40 66                # castle and dungeon keys 10-40 -> 76-106
+written 1010 1033 760 0     # the three books -> 1770-1793
+townmap 1 10 184            # -> 185-194
+script 1 50 350             # -> 351-400 (also the tile scripts)
+map 5001 5001 87            # -> 5088
+gen 1 2 206                 # -> 207-208

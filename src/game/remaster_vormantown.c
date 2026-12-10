@@ -37,7 +37,7 @@
 
 // The integrated module maps whose enemies are scaled, by maplist.mes name.
 // Dusty Dunes was made for a new level 1 character, Time for a low-level one,
-// Hellgate and Buried Secrets for multiplayer parties.
+// Hellgate, Buried Secrets and Lost Dungeon of Souls for multiplayer parties.
 static const char* remaster_vormantown_maps[] = {
     "vormantown",
     "dusty dunes",
@@ -46,6 +46,7 @@ static const char* remaster_vormantown_maps[] = {
     "time future",
     "hellgate",
     "buried secrets",
+    "lost dungeon",
 };
 
 static bool remaster_vormantown_is_current_map(void)

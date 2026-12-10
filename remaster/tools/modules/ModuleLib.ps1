@@ -130,6 +130,7 @@ function Repair-SlidePalette([byte[]] $bmp) {
 
 $script:SVT_NUMBER = 3
 $script:SVT_GL_FLAG = 4
+$script:SVT_PC_FLAG = 6
 $script:SAT_RETURN_AND_SKIP_DEFAULT = 1
 $script:SAT_DIALOG = 4
 $script:SAT_TELEPORT = 44
@@ -158,7 +159,8 @@ function Get-OpTypes() {
 }
 
 # Rewrites a script's global numbers. $rules: kind -> @(@(first, last, delta), ...)
-# Kinds: gflag (flag numbers and global flag operands), quest, script, map,
+# Kinds: gflag (flag numbers and global flag operands), pflag (PC flag
+# operands), quest, script, map,
 # bless, curse, slide, name (object names), gen (monster generators), book.
 # Returns the number of values changed.
 function Update-ScriptNumbers([byte[]] $b, $rules, $ops) {
@@ -172,10 +174,11 @@ function Update-ScriptNumbers([byte[]] $b, $rules, $ops) {
         foreach ($n in 'SAT_SET_GLOBAL_FLAG', 'SAT_CLEAR_GLOBAL_FLAG') { $numberOps.act[$ops[$n]] = ,@(0, 'gflag') }
         foreach ($n in 'SAT_SET_PC_QUEST_STATE') { $numberOps.act[$ops[$n]] = ,@(1, 'quest') }
         foreach ($n in 'SAT_SET_QUEST_GLOBAL_STATE') { $numberOps.act[$ops[$n]] = ,@(0, 'quest') }
-        foreach ($n in 'SAT_CALL_SCRIPT', 'SAT_CALL_SCRIPT_IN', 'SAT_CALL_SCRIPT_AT') { $numberOps.act[$ops[$n]] = ,@(0, 'script') }
+        foreach ($n in 'SAT_CALL_SCRIPT', 'SAT_CALL_SCRIPT_IN', 'SAT_CALL_SCRIPT_AT', 'SAT_CHANGE_THIS_SCRIPT_TO_SCRIPT', 'SAT_REMOVE_SCRIPT_CALL') { $numberOps.act[$ops[$n]] = ,@(0, 'script') }
         foreach ($n in 'SAT_ADD_BLESSING', 'SAT_REMOVE_BLESSING') { $numberOps.act[$ops[$n]] = ,@(0, 'bless') }
         foreach ($n in 'SAT_ADD_CURSE', 'SAT_REMOVE_CURSE') { $numberOps.act[$ops[$n]] = ,@(0, 'curse') }
         foreach ($n in 'SAT_QUEUE_SLIDE') { $numberOps.act[$ops[$n]] = ,@(0, 'slide') }
+        $numberOps.act[$ops['SAT_CHANGE_SCRIPT']] = ,@(2, 'script')
         $numberOps.act[$ops['SAT_TELEPORT']] = ,@(1, 'map')
         $numberOps.act[$ops['SAT_FADE_AND_TELEPORT']] = ,@(4, 'map')
         foreach ($n in 'SCT_OBJ_IS_NAMED', 'SCT_OBJ_HAS_ITEM_NAMED', 'SCT_OBJ_IS_WIELDING_ITEM') { $numberOps.cond[$ops[$n]] = ,@(1, 'name') }
@@ -196,6 +199,7 @@ function Update-ScriptNumbers([byte[]] $b, $rules, $ops) {
             # Global flag operands, in any operand slot (an unused slot holds
             # leftovers that the engine never reads, so changing it is harmless).
             for ($j = 0; $j -lt 8; $j++) { if ($b[$at + 4 + $j] -eq $SVT_GL_FLAG) { $todo += ,@($j, 'gflag') } }
+            for ($j = 0; $j -lt 8; $j++) { if ($b[$at + 4 + $j] -eq $SVT_PC_FLAG) { $todo += ,@($j, 'pflag') } }
             if ($table.ContainsKey($type)) { foreach ($x in $table[$type]) { if ($b[$at + 4 + $x[0]] -eq $SVT_NUMBER) { $todo += ,$x } } }
             foreach ($x in $todo) {
                 if (-not $rules.ContainsKey($x[1])) { continue }
@@ -282,14 +286,16 @@ function Add-DialogLine($entries, [int] $n, [string] $text, [string] $female, [s
     if ($entries.Contains($n)) { throw "Dialogue line $n is taken" }
     $entries[$n] = @($text, $female, $iq, $cond, $response, $action)
 }
-# Moves every line >= $from up by $shift, with the responses and "fl" actions
-# that point to them. Returns the new table.
+# Moves every line >= $from up by $shift, with the responses, "fl" actions and
+# the lines "jo" and "uw" go on to (their second number) that point to them.
+# Returns the new table.
 function Move-DialogLines($entries, [int] $from, [int] $shift) {
     $out = @{}
     foreach ($n in $entries.Keys) {
         $f = [string[]]$entries[$n].Clone()
         if ($f[4] -match '^\s*(\d+)\s*$' -and [int]$Matches[1] -ge $from) { $f[4] = [string]([int]$Matches[1] + $shift) }
         $f[5] = [regex]::Replace($f[5], '(?<![a-z])fl(\s*)(\d+)', { param($m) if ([int]$m.Groups[2].Value -ge $from) { 'fl' + $m.Groups[1].Value + ([int]$m.Groups[2].Value + $shift) } else { $m.Value } })
+        $f[5] = [regex]::Replace($f[5], '(?<![a-z])(jo|uw)(\s*-?\d+\s+)(\d+)', { param($m) if ([int]$m.Groups[3].Value -ge $from) { $m.Groups[1].Value + $m.Groups[2].Value + ([int]$m.Groups[3].Value + $shift) } else { $m.Value } })
         $out[$(if ($n -ge $from) { $n + $shift } else { $n })] = $f
     }
     return $out
