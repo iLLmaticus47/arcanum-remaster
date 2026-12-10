@@ -507,6 +507,50 @@ for the shopkeepers' stock at module start).
   ending slides still play. The save test passes with and without the archive, and saves made
   with the previous build load in this one.
 
+## Hellgate integration
+
+The Hellgate module (Worthington, a new town in the hills overrun by demons from a portal; the
+monk Serene and the wizard Wadsworth each say the other opened it) is the fourth module in the
+campaign, in the same patch archive. A save holds nothing new, so saves load both ways.
+
+Renumbering (after Time's):
+
+| What | Hellgate | Arcanum mod | Where |
+| --- | --- | --- | --- |
+| Map | 5001 `Main` | 5086 `hellgate` | `maplist.mes`, script teleports |
+| Scripts and dialogues | 1-100 | 201-300 | file names, object and timed script calls |
+| Global flags | 1-4 | 45-48 (49 new) | scripts, dialogue `gf` |
+| Quests | 1001-1002 | 1931-1932 | `gamequest.mes`, quest logs, dialogue `qu`, script quest checks |
+| Descriptions | 30000-30049 | 31923-31972 | `gamedesc.mes`, objects |
+| Keys | 1-3 | 71-73 | `gamekey.mes` (new names: the module has none), doors, chests, keys |
+| NPC generator | 1 | 203 | the portal's demons, `SAT_TOGGLE_MONSTER_GENERATOR` |
+| Lighting schemes | 3-4 | 13-14 `Hellgate BrighterInt`, `Hellgate BrightCave` | `Lighting Schemes.mes`, `rules\Hellgate *.mes`, sectors |
+| Town maps | 1-6 | 176-181 `Hellgate <name>` | `townmap.mes`, sectors, `townmap\Hellgate <name>\` |
+| Slide | 2 | 108 | `slide.mes`, `slide\hg_end.bmp` |
+
+The module's other descriptions (30224 and up) have Arcanum's text and stay. Keys need moving:
+Arcanum's locks use ids 1-68, so the module's key 1 would have opened them. Left out: scripts
+997-999, the shop map, the random encounters.
+
+- `remaster/tools/modules/hellgate.remap` and `Convert-HellgateData.ps1`, run by
+  `Build-ModulesMod.ps1` after Time's. 48.5 MB, 26,354 files.
+- Way in: the Tarant captain's list had room for five options, all taken. "Do you sail anywhere
+  farther?" now opens a second list (dialogue line 900, with room for two more towns), where
+  Worthington costs 200 coin and lands at the module's start (80,70, Serene's camp).
+- Way out: Herb the herbalist and the meditating mage in Worthington (scripts 212, 213) tell of
+  the fishing boats in the cove: 200 coin to the Tarant docks.
+- Ending (script 250): reached by telling Serene that the portal and Wadsworth are destroyed, or
+  by closing the portal and killing both. It ended the game; now it shows the module's slide once
+  (flag 49) and the game goes on.
+- Enemy scaling covers the map: arriving with a level 23 character, 142 enemies raised.
+- Checked in the game: Tarant captain → second list → Worthington (fare taken, followers
+  along); Serene's and Wadsworth's dialogue with the renumbered quest and flag conditions; the
+  report to Serene → flag 49 set (a second run of the ending shows nothing); the slide;
+  Herb → Tarant docks (fare taken). Every other file of the archive is as before, except the
+  captain's dialogue and script and the message files Hellgate adds to. The save test passes
+  with and without the archive, and the Hellgate saves made with the previous build load in
+  this one.
+
 ## Save compatibility test
 
 `remaster/tools/Test-SaveRoundtrip.ps1` runs every save in the game folder through the engine
