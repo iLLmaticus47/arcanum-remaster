@@ -465,13 +465,28 @@ quest 1000 (the module template's placeholder), scripts 997-999 and 1000, the un
   now. The swamp blessing script added blessing 510, the message number, instead of 51: in the
   module it found no blessing and gave no effect; in Arcanum it would have given effect 0
   (strength +6, beauty and intelligence -6, age +20).
+- Repaired: Stanford's errand (quest 1913, talk to Laela for him) could not be finished. His
+  "I talked to her" option wanted the quest completed, which nothing set, so he told his story
+  again forever. Laela admitting her love for Payne (line 73, after the newspapers in her chest)
+  now marks it achieved (it set flag 25, which the swamp sapling uses as well), and Stanford
+  hearing it completes it. He then asks to come along to find Payne.
+- Repaired: the errand's end, Stanford meeting Laela in her shop with Payne, was written
+  (script 36, now 136, and the three dialogues) but never attached to anything. Laela's
+  dialogue script (130) now runs a copy of it first: with Stanford and Payne both following,
+  talking to her plays the scene (Stanford stays with her, flag 31); otherwise she talks as
+  before.
+- Repaired: after the delivery Payne, met again outside the party, greeted the player as a
+  stranger and said he was still waiting for his supplies. With flag 24 (delivered) his greeting
+  now goes to his unused "Imagine seeing you again!" line, which offers to join, with a goodbye.
 - Enemy scaling (`remaster_vormantown.c`) covers the Dusty Dunes map as well (a list of map
   names): on arrival in the swamp with a level 11 character, 75 enemies raised to 11.
 - Checked in the game: Tarant docks → captain → Dusty Dunes (fare taken, followers along);
   Willard → Tarant docks; the shopkeeper's job (quest 1911, 1000 coin, then "I haven't found
   Frank yet"); blessing 68 ("You received the blessing of the Swamp Spirit."); the credits
   slide plays once and the game goes on; the converted map dumps with every number in its
-  new range.
+  new range. Stanford's errand from start to end: Stanford → Laela (newspapers) → Stanford
+  joins → the job → Payne joins → talking to Laela plays the whole scene, Stanford stays with
+  her; Payne, dismissed, greets the player as a friend.
 
 ## Time integration
 

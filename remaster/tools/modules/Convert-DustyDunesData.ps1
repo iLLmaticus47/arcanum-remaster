@@ -129,8 +129,100 @@ $payneName = (Get-ChildItem (Join-Path $OutDir 'dlg') -Filter '00103*.dlg').Full
 $payne = Read-Dialog ([IO.File]::ReadAllText((Join-Path $OutDir $payneName), $enc))
 if ($payne[30][5] -ne 'qu 1000 3, gf24 1, in -5250, in 5700') { throw "$payneName line 30 is not as expected" }
 $payne[30][5] = 'qu 1911 3, gf24 1, in -5250, in 5700'
+# Once the supplies are delivered (flag 24), he greeted the player as a
+# stranger and said he was still waiting for them. His unused greeting for
+# old friends (line 120, "Will you join me?") takes over, with a goodbye.
+foreach ($i in 2, 3) {
+    if ($payne[$i][3] -ne '' -or $payne[$i][4] -ne '10') { throw "$payneName line $i is not as expected" }
+    $payne[$i][3] = 'gf24 0'
+}
+if ($payne[4][0] -ne '' -or $payne[5][0] -ne '' -or $payne[122][0] -ne '' -or $payne[120][0] -notlike 'Hullo, there!*') { throw "$payneName lines 4/5/120/122 are not as expected" }
+$payne.Remove(4); $payne.Remove(5); $payne.Remove(122)
+Add-DialogLine $payne 4 "Hello again, Franklin." "" "5" "gf24 1" "120" ""
+Add-DialogLine $payne 5 "Hullo, Frankie!" "" "-4" "gf24 1" "120" ""
+Add-DialogLine $payne 122 "E:" "" "1" "" "0" ""
 Write-Out $payneName (Format-Dialog $payne)
-"${payneName}: line 30 sets quest 1911 (was the placeholder quest 1000)"
+"${payneName}: line 30 sets quest 1911 (was the placeholder quest 1000); greets the player as a friend after the delivery"
+
+# Stanford's errand (quest 1913): his "I talked to her" options (lines 6/7)
+# want the quest at 4, completed, which nothing ever set, so he told his
+# story again forever. Laela admitting her love for Payne (line 73) now
+# marks the quest achieved; that also replaces her flag 25, which the
+# sapling in the swamp (scripts 24/25) uses as well. Stanford hearing the
+# news (line 133) completes the quest.
+$stanName = (Get-ChildItem (Join-Path $OutDir 'dlg') -Filter '00127*.dlg').FullName.Substring($OutDir.Length + 1)
+$laelaName = (Get-ChildItem (Join-Path $OutDir 'dlg') -Filter '00130*.dlg').FullName.Substring($OutDir.Length + 1)
+$stan = Read-Dialog ([IO.File]::ReadAllText((Join-Path $OutDir $stanName), $enc))
+$laela = Read-Dialog ([IO.File]::ReadAllText((Join-Path $OutDir $laelaName), $enc))
+foreach ($i in 6, 7) {
+    if ($stan[$i][3] -ne 'gf25 1, lf2 0, gf31 0, qu 1913 4') { throw "$stanName line $i is not as expected" }
+    $stan[$i][3] = 'lf2 0, gf31 0, qu 1913 3'
+}
+if ($stan[133][5] -ne 'lf2 1') { throw "$stanName line 133 is not as expected" }
+$stan[133][5] = 'lf2 1, qu 1913 4'
+if ($laela[73][5] -ne 'gf25 1') { throw "$laelaName line 73 is not as expected" }
+$laela[73][5] = 'qu 1913 3'
+Write-Out $stanName (Format-Dialog $stan)
+Write-Out $laelaName (Format-Dialog $laela)
+"${stanName}, ${laelaName}: Stanford's errand can be reported (quest 1913)"
+
+# The errand's end, Stanford meeting Laela with Payne in her shop: script 36
+# (now 136) looks for Payne (name 6617) and Stanford (6560) following the
+# player among everyone nearby and starts the scene (Stanford's script line
+# 5, then the three scripts call each other), setting flag 31 (was 11). The
+# module never attached script 36 to anything, so the scene never played.
+# Laela's dialogue script (30, now 130) now runs it first: line 0 goes to a
+# copy of script 36 appended to hers; without both of them she talks as before
+# (her old lines 0/1, appended after it).
+$laelaScrName = Get-NewName 'scr\00030_laela.scr'
+$sceneScrName = Get-NewName 'scr\00036_interactivity.scr'
+$laelaScr = [IO.File]::ReadAllBytes((Join-Path $OutDir $laelaScrName))
+$sceneScr = [IO.File]::ReadAllBytes((Join-Path $OutDir $sceneScrName))
+$SAT_GOTO = $ops['SAT_GOTO']
+$talk = Get-ScriptLine $laelaScr 0
+$talkEnd = Get-ScriptLine $laelaScr 1
+if ([BitConverter]::ToInt32($talk, 44) -ne $ops['SAT_DIALOG'] -or [BitConverter]::ToInt32($talk, 56) -ne 1 -or [BitConverter]::ToInt32($talkEnd, 44) -ne $SAT_RETURN_AND_SKIP_DEFAULT) { throw "Laela's script lines 0/1 are not her dialogue" }
+if ([BitConverter]::ToInt32($sceneScr, 52) -ne 15) { throw "Script 36 does not have 15 lines" }
+$base = [BitConverter]::ToInt32($laelaScr, 52)
+$dialogAt = $base + 15
+function Set-Goto([byte[]] $line, [int] $slot, [int] $from, [int] $to) {
+    $off = 44 * $slot
+    if ([BitConverter]::ToInt32($line, $off) -ne $SAT_GOTO -or [BitConverter]::ToInt32($line, $off + 12) -ne $from) { throw "Scene line has no GOTO $from" }
+    [BitConverter]::GetBytes([int]$to).CopyTo($line, $off + 12)
+}
+$scene = @()
+# base+0: IF flag 31 (scene played) THEN her dialogue
+$l = Get-ScriptLine $sceneScr 0
+if ([BitConverter]::ToInt32($l, 0) -ne $ops['SCT_GLOBAL_FLAG'] -or [BitConverter]::ToInt32($l, 12) -ne 31) { throw "Script 36 line 0 does not test flag 31" }
+$goto = New-ActionLine $SAT_GOTO @($dialogAt)
+[Array]::Copy($goto, 44, $l, 44, 44)
+$scene += ,$l
+# base+1: the "Payne found" local variable starts at 0 (was ASSIGN_OBJ, unused)
+$l = Get-ScriptLine $sceneScr 5
+if ([BitConverter]::ToInt32($l, 44) -ne $ops['SAT_ASSIGN_NUM'] -or [BitConverter]::ToInt32($l, 60) -ne 1) { throw "Script 36 line 5 is not 'local 0 = 1'" }
+[BitConverter]::GetBytes([int]0).CopyTo($l, 60)
+$scene += ,$l
+foreach ($i in 2..13) {
+    $l = Get-ScriptLine $sceneScr $i
+    switch ($i) {
+        3 { Set-Goto $l 2 6 ($base + 6) }
+        4 { Set-Goto $l 2 6 ($base + 6) }
+        7 { Set-Goto $l 2 14 $dialogAt }
+        9 { Set-Goto $l 2 13 ($base + 13) }
+        10 { Set-Goto $l 2 13 ($base + 13) }
+    }
+    $scene += ,$l
+}
+# base+14: IF flag 31 (the scene started) THEN return, else her dialogue
+$l = Get-ScriptLine $sceneScr 0
+[Array]::Copy((New-ActionLine $SAT_RETURN_AND_SKIP_DEFAULT), 44, $l, 44, 44)
+$scene += ,$l
+$scene += ,$talk
+$scene += ,$talkEnd
+$laelaScr = Add-ScriptLines $laelaScr $scene
+[Array]::Copy((New-ActionLine $SAT_GOTO @($base)), 0, $laelaScr, 64, 0x84)
+Write-Out $laelaScrName $laelaScr
+"${laelaScrName}: talking to Laela plays the Stanford/Payne scene (script 136, copied to line $base)"
 
 # --- Ending ------------------------------------------------------------------
 # Script 35 (now 135) ended the multiplayer game with "The End". In the
