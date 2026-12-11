@@ -1,5 +1,6 @@
 #include "ui/wmap_ui.h"
 
+#include <math.h> // REMASTER: smooth map zoom
 #include <stdio.h>
 
 #include "game/ai.h"
@@ -284,20 +285,32 @@ static void wmap_note_vbid_lock(WmapNote* note);
 static void sub_565F00(TigVideoBuffer* video_buffer, TigRect* rect);
 static void wmap_town_refresh_rect(TigRect* rect);
 
-// REMASTER: Town map zoom (mouse wheel), see `wmap_town_zoom_set`.
-static int wmap_town_zoom;
-static int wmap_zoom_of(WmapInfo* wmap_info);
-static int wmap_view_delta(WmapInfo* wmap_info, int coord, int offset);
-static void wmap_town_zoom_limits(WmapInfo* wmap_info);
-static void wmap_town_zoom_clamp(WmapInfo* wmap_info);
-static void wmap_town_zoom_set(int zoom);
-static void wmap_town_small_tiles_free(void);
-static void wmap_town_tile_fog_free(void);
-static void wmap_town_tick(void);
+// REMASTER: Smooth continuous map zoom & mouse-drag panning (town & world maps).
+static float wmap_zoom_of(WmapInfo* wmap_info);
+static float wmap_offset_x_of(WmapInfo* wmap_info);
+static float wmap_offset_y_of(WmapInfo* wmap_info);
+static int wmap_view_delta(WmapInfo* wmap_info, int coord, float offset);
+static void wmap_zoom_limits(WmapInfo* wmap_info);
+static void wmap_zoom_clamp(WmapInfo* wmap_info);
+static void wmap_zoom_step_at(WmapInfo* wmap_info, int wheel_dy, int screen_x, int screen_y);
+static void wmap_zoom_pan_by(WmapInfo* wmap_info, float delta_view_x, float delta_view_y);
+static void wmap_zoom_sync_offsets(WmapInfo* wmap_info);
+static void wmap_zoom_set_offsets(WmapInfo* wmap_info, float ox, float oy);
+static void wmap_canvas_free_all(void);
+static void wmap_town_canvas_invalidate_fog(void);
+static void wmap_map_tick(void);
 static void wmap_town_route_start(void);
-static void wmap_town_refresh_zoomed(TigRect* bounds, TigRect* dirty_rect, TigVideoBufferBlitInfo* vb_blit_info);
+static void wmap_canvas_render(WmapInfo* wmap_info, bool is_town, TigRect* bounds, TigRect* dirty_rect);
 static void sub_566A80(WmapInfo* a1, TigRect* a2, TigRect* a3);
 static void sub_566D10(int type, WmapCoords* coords, TigRect* a3, TigRect* a4, WmapInfo* wmap_info);
+
+static bool wmap_drag_pending;
+static bool wmap_drag_active;
+static bool wmap_drag_is_middle;
+static int wmap_drag_start_x;
+static int wmap_drag_start_y;
+static int wmap_drag_last_x;
+static int wmap_drag_last_y;
 
 // 0x5C9220
 static int wmap_ui_spell = -1;
@@ -827,6 +840,7 @@ void wmap_ui_exit(void)
         }
     }
 
+    wmap_canvas_free_all(); // REMASTER: smooth map zoom
     wmap_ui_destroy();
     sub_560010();
     mes_unload(wmap_ui_worldmap_mes_file);
@@ -1451,7 +1465,10 @@ void wmap_ui_close(void)
             tig_font_destroy(wmap_note_type_info[index].font);
         }
         tig_video_buffer_destroy(dword_64E7F4);
-        wmap_town_tile_fog_free(); // REMASTER: town map zoom
+        wmap_town_canvas_invalidate_fog(); // REMASTER: smooth map zoom
+        wmap_drag_pending = false;
+        wmap_drag_active = false;
+        wmap_drag_is_middle = false;
         wmap_ui_created = 0;
         wmap_ui_obj = OBJ_HANDLE_NULL;
         wmap_ui_spell = -1;
@@ -1815,20 +1832,49 @@ bool wmap_ui_message_filter(TigMessage* msg)
     }
 
     wmap_ui_handle_scroll();
-    wmap_town_tick(); // REMASTER: town map zoom
+    wmap_map_tick(); // REMASTER: smooth map zoom & progressive tile baking
 
     wmap_info = &(wmap_ui_mode_info[wmap_ui_mode]);
 
-    // REMASTER: Mouse wheel over the town map zooms it (down = out, up = in).
+    // REMASTER: Mouse wheel over the town or world map smoothly zooms toward the
+    // cursor (down = out, up = in).
     if (msg->type == TIG_MESSAGE_MOUSE
         && msg->data.mouse.event == TIG_MESSAGE_MOUSE_WHEEL
         && msg->data.mouse.dy != 0
-        && wmap_ui_mode == WMAP_UI_MODE_TOWN) {
+        && (wmap_ui_mode == WMAP_UI_MODE_TOWN || wmap_ui_mode == WMAP_UI_MODE_WORLD)) {
         if (msg->data.mouse.x >= wmap_info->field_14.x
             && msg->data.mouse.y >= wmap_info->field_14.y
             && msg->data.mouse.x < wmap_info->field_14.x + wmap_info->field_14.width
             && msg->data.mouse.y < wmap_info->field_14.y + wmap_info->field_14.height) {
-            wmap_town_zoom_set(wmap_town_zoom + (msg->data.mouse.dy < 0 ? 1 : -1));
+            wmap_zoom_step_at(wmap_info, msg->data.mouse.dy, msg->data.mouse.x, msg->data.mouse.y);
+            return true;
+        }
+    }
+
+    // REMASTER: Middle-mouse drag pans the town or world map directly.
+    if (msg->type == TIG_MESSAGE_MOUSE
+        && (wmap_ui_mode == WMAP_UI_MODE_TOWN || wmap_ui_mode == WMAP_UI_MODE_WORLD)) {
+        if (msg->data.mouse.event == TIG_MESSAGE_MOUSE_MIDDLE_BUTTON_DOWN) {
+            if (msg->data.mouse.repeat && wmap_drag_pending) {
+                return true;
+            }
+            if (msg->data.mouse.x >= wmap_info->field_14.x
+                && msg->data.mouse.y >= wmap_info->field_14.y
+                && msg->data.mouse.x < wmap_info->field_14.x + wmap_info->field_14.width
+                && msg->data.mouse.y < wmap_info->field_14.y + wmap_info->field_14.height) {
+                wmap_drag_pending = true;
+                wmap_drag_active = true;
+                wmap_drag_is_middle = true;
+                wmap_drag_start_x = msg->data.mouse.x;
+                wmap_drag_start_y = msg->data.mouse.y;
+                wmap_drag_last_x = msg->data.mouse.x;
+                wmap_drag_last_y = msg->data.mouse.y;
+                return true;
+            }
+        } else if (msg->data.mouse.event == TIG_MESSAGE_MOUSE_MIDDLE_BUTTON_UP && wmap_drag_is_middle) {
+            wmap_drag_pending = false;
+            wmap_drag_active = false;
+            wmap_drag_is_middle = false;
             return true;
         }
     }
@@ -1836,6 +1882,11 @@ bool wmap_ui_message_filter(TigMessage* msg)
     if (msg->type == TIG_MESSAGE_MOUSE) {
         switch (msg->data.mouse.event) {
         case TIG_MESSAGE_MOUSE_LEFT_BUTTON_DOWN:
+            // REMASTER: Ignore auto-repeat button-down events fired while the
+            // user is holding the button down to drag-pan the map.
+            if (msg->data.mouse.repeat && wmap_drag_pending) {
+                return true;
+            }
             if (msg->data.mouse.x < wmap_info->field_14.x
                 || msg->data.mouse.y < wmap_info->field_14.y
                 || msg->data.mouse.x >= wmap_info->field_14.x + wmap_info->field_14.width
@@ -1855,24 +1906,23 @@ bool wmap_ui_message_filter(TigMessage* msg)
             case WMAP_UI_MODE_WORLD:
                 switch (wmap_ui_state) {
                 case WMAP_UI_STATE_NORMAL: {
-                    if (wmap_ui_routes[WMAP_ROUTE_TYPE_WORLD].field_3C8) {
-                        if (sub_564780(&stru_64E7E8, &dword_5C9AD8)) {
-                            sub_5649D0(wmap_ui_routes[WMAP_ROUTE_TYPE_WORLD].waypoints[dword_5C9AD8].field_4);
-                            wmap_ui_state_set(WMAP_UI_STATE_1);
-                            wmap_ui_routes[WMAP_ROUTE_TYPE_WORLD].field_3C8 = 0;
-                            return true;
-                        }
-
-                        if (sub_5627B0(&stru_64E7E8) && sub_5643E0(&stru_64E7E8)) {
-                            dword_5C9AD8 = wmap_ui_routes[WMAP_ROUTE_TYPE_WORLD].length - 1;
-                            wmap_ui_state_set(WMAP_UI_STATE_1);
-                            wmap_ui_routes[WMAP_ROUTE_TYPE_WORLD].field_3C8 = 0;
-                            return true;
-                        }
-
+                    if (wmap_ui_routes[WMAP_ROUTE_TYPE_WORLD].field_3C8
+                        && sub_564780(&stru_64E7E8, &dword_5C9AD8)) {
+                        sub_5649D0(wmap_ui_routes[WMAP_ROUTE_TYPE_WORLD].waypoints[dword_5C9AD8].field_4);
+                        wmap_ui_state_set(WMAP_UI_STATE_1);
+                        wmap_ui_routes[WMAP_ROUTE_TYPE_WORLD].field_3C8 = 0;
                         return true;
                     }
 
+                    // REMASTER: Defer waypoint placement to button-up so dragging
+                    // with the left mouse button pans the map smoothly.
+                    wmap_drag_pending = true;
+                    wmap_drag_active = false;
+                    wmap_drag_is_middle = false;
+                    wmap_drag_start_x = msg->data.mouse.x;
+                    wmap_drag_start_y = msg->data.mouse.y;
+                    wmap_drag_last_x = msg->data.mouse.x;
+                    wmap_drag_last_y = msg->data.mouse.y;
                     return true;
                 }
                 case WMAP_UI_STATE_1:
@@ -1907,19 +1957,15 @@ bool wmap_ui_message_filter(TigMessage* msg)
             case WMAP_UI_MODE_TOWN:
                 switch (wmap_ui_state) {
                 case WMAP_UI_STATE_NORMAL:
-                    if (wmap_ui_routes[WMAP_ROUTE_TYPE_TOWN].field_3C8) {
-                        if (sub_564780(&stru_64E7E8, &dword_5C9AD8)) {
-                            sub_5649D0(wmap_ui_routes[WMAP_ROUTE_TYPE_TOWN].waypoints[dword_5C9AD8].field_4);
-                            wmap_ui_routes[WMAP_ROUTE_TYPE_TOWN].field_3C8 = 0;
-                            return true;
-                        }
-
-                        if (sub_5627B0(&stru_64E7E8) && sub_5643E0(&stru_64E7E8)) {
-                            dword_5C9AD8 = wmap_ui_routes[WMAP_ROUTE_TYPE_TOWN].length - 1;
-                            wmap_ui_routes[WMAP_ROUTE_TYPE_TOWN].field_3C8 = 0;
-                            return true;
-                        }
-                    }
+                    // REMASTER: Defer waypoint click to button-up so dragging
+                    // with the left mouse button pans the map smoothly.
+                    wmap_drag_pending = true;
+                    wmap_drag_active = false;
+                    wmap_drag_is_middle = false;
+                    wmap_drag_start_x = msg->data.mouse.x;
+                    wmap_drag_start_y = msg->data.mouse.y;
+                    wmap_drag_last_x = msg->data.mouse.x;
+                    wmap_drag_last_y = msg->data.mouse.y;
                     return true;
                 case WMAP_UI_STATE_NAVIGATING:
                     wmap_ui_navigate(msg->data.mouse.x, msg->data.mouse.y);
@@ -1931,6 +1977,40 @@ bool wmap_ui_message_filter(TigMessage* msg)
                 return true;
             }
         case TIG_MESSAGE_MOUSE_LEFT_BUTTON_UP:
+            // REMASTER: Complete drag-pan or fire the deferred waypoint click.
+            if (wmap_drag_pending && !wmap_drag_is_middle) {
+                bool was_drag = wmap_drag_active;
+                wmap_drag_pending = false;
+                wmap_drag_active = false;
+                if (was_drag) {
+                    return true;
+                }
+                if (wmap_ui_state == WMAP_UI_STATE_NORMAL
+                    && msg->data.mouse.x >= wmap_info->field_14.x
+                    && msg->data.mouse.y >= wmap_info->field_14.y
+                    && msg->data.mouse.x < wmap_info->field_14.x + wmap_info->field_14.width
+                    && msg->data.mouse.y < wmap_info->field_14.y + wmap_info->field_14.height) {
+                    if (wmap_info->field_2BC != NULL) {
+                        wmap_info->field_2BC(msg->data.mouse.x, msg->data.mouse.y, &stru_64E7E8);
+                    }
+                    if (wmap_ui_mode == WMAP_UI_MODE_WORLD && !wmap_ui_selecting) {
+                        if (wmap_ui_routes[WMAP_ROUTE_TYPE_WORLD].field_3C8
+                            && sub_5627B0(&stru_64E7E8)
+                            && sub_5643E0(&stru_64E7E8)) {
+                            dword_5C9AD8 = wmap_ui_routes[WMAP_ROUTE_TYPE_WORLD].length - 1;
+                        }
+                    } else if (wmap_ui_mode == WMAP_UI_MODE_TOWN) {
+                        if (wmap_ui_routes[WMAP_ROUTE_TYPE_TOWN].field_3C8) {
+                            if (sub_564780(&stru_64E7E8, &dword_5C9AD8)) {
+                                sub_5649D0(wmap_ui_routes[WMAP_ROUTE_TYPE_TOWN].waypoints[dword_5C9AD8].field_4);
+                            } else if (sub_5627B0(&stru_64E7E8) && sub_5643E0(&stru_64E7E8)) {
+                                dword_5C9AD8 = wmap_ui_routes[WMAP_ROUTE_TYPE_TOWN].length - 1;
+                            }
+                        }
+                    }
+                }
+            }
+
             switch (wmap_ui_mode) {
             case WMAP_UI_MODE_WORLD:
                 wmap_ui_routes[WMAP_ROUTE_TYPE_WORLD].field_3C8 = dword_66D880 != 0;
@@ -2040,6 +2120,26 @@ bool wmap_ui_message_filter(TigMessage* msg)
             return true;
         }
         case TIG_MESSAGE_MOUSE_MOVE:
+            // REMASTER: Smooth click-and-drag map panning on town & world maps.
+            if (wmap_drag_pending
+                && (wmap_ui_mode == WMAP_UI_MODE_TOWN || wmap_ui_mode == WMAP_UI_MODE_WORLD)) {
+                int move_dx = msg->data.mouse.x - wmap_drag_start_x;
+                int move_dy = msg->data.mouse.y - wmap_drag_start_y;
+                if (!wmap_drag_active && (SDL_abs(move_dx) >= 4 || SDL_abs(move_dy) >= 4)) {
+                    wmap_drag_active = true;
+                }
+                if (wmap_drag_active) {
+                    float pan_x = (float)(wmap_drag_last_x - msg->data.mouse.x);
+                    float pan_y = (float)(wmap_drag_last_y - msg->data.mouse.y);
+                    wmap_drag_last_x = msg->data.mouse.x;
+                    wmap_drag_last_y = msg->data.mouse.y;
+                    if (pan_x != 0.0f || pan_y != 0.0f) {
+                        wmap_zoom_pan_by(wmap_info, pan_x, pan_y);
+                    }
+                    return true;
+                }
+            }
+
             if (msg->data.mouse.x >= wmap_info->field_14.x
                 && msg->data.mouse.y >= wmap_info->field_14.y
                 && msg->data.mouse.x < wmap_info->field_14.x + wmap_info->field_14.width
@@ -2553,6 +2653,9 @@ void wmap_ui_mode_set(WmapUiMode mode)
     TigRect dst_rect;
 
     wmap_ui_state_set(WMAP_UI_STATE_NORMAL);
+    wmap_drag_pending = false;
+    wmap_drag_active = false;
+    wmap_drag_is_middle = false;
 
     if (wmap_ui_mode == mode) {
         return;
@@ -2700,12 +2803,10 @@ bool wmap_load_townmap_info(void)
     wmap_info->field_30 = wmap_info->num_vert_tiles * wmap_info->tile_height - wmap_info->field_28;
     wmap_info->field_64 = wmap_info->num_vert_tiles * wmap_info->tile_height - wmap_info->rect.height;
 
-    // REMASTER: Town map zoom: the explored area may have changed; reduced
-    // tiles of the same town are kept. Keep the chosen zoom.
-    wmap_town_tile_fog_free();
-    if (wmap_town_zoom > 1) {
-        wmap_town_zoom_limits(wmap_info);
-    }
+    // REMASTER: Smooth map zoom: refresh fog state when opening a town map
+    // (already-baked explored tiles stay cached); preserve the chosen zoom.
+    wmap_town_canvas_invalidate_fog();
+    wmap_zoom_limits(wmap_info);
 
     sub_563590(&(wmap_info->field_3C), false);
 
@@ -2972,13 +3073,15 @@ void sub_563590(WmapCoords* coords, bool a2)
 
     wmap_info = &(wmap_ui_mode_info[wmap_ui_mode]);
 
-    // REMASTER: Center a zoomed out town map with its own limits.
-    if (wmap_zoom_of(wmap_info) > 1) {
+    // REMASTER: Center a zoomed town or world map with continuous float limits.
+    if (wmap_zoom_of(wmap_info) > 1.001f) {
+        float zoom = wmap_zoom_of(wmap_info);
         v1 = wmap_info->field_34;
         v2 = wmap_info->field_38;
-        wmap_info->field_34 = coords->x - wmap_info->rect.width * wmap_town_zoom / 2;
-        wmap_info->field_38 = coords->y - wmap_info->rect.height * wmap_town_zoom / 2;
-        wmap_town_zoom_clamp(wmap_info);
+        wmap_zoom_set_offsets(wmap_info,
+            (float)coords->x - (float)wmap_info->rect.width * zoom * 0.5f,
+            (float)coords->y - (float)wmap_info->rect.height * zoom * 0.5f);
+        wmap_zoom_clamp(wmap_info);
 
         if (a2 && (v1 != wmap_info->field_34 || v2 != wmap_info->field_38)) {
             wmap_info->refresh();
@@ -3004,10 +3107,13 @@ void sub_563590(WmapCoords* coords, bool a2)
         || v2 != wmap_info->field_38) {
         wmap_info->field_34 = v1;
         wmap_info->field_38 = v2;
+        wmap_zoom_sync_offsets(wmap_info);
 
         if (a2) {
             wmap_info->refresh();
         }
+    } else {
+        wmap_zoom_sync_offsets(wmap_info);
     }
 }
 
@@ -3116,9 +3222,9 @@ void wmap_ui_scroll_internal(int direction, int scale)
 
     wmap_info = &(wmap_ui_mode_info[wmap_ui_mode]);
 
-    // REMASTER: A zoomed out town map scrolls at the same speed on screen.
-    sx *= wmap_zoom_of(wmap_info);
-    sy *= wmap_zoom_of(wmap_info);
+    // REMASTER: A zoomed out map scrolls at the same speed on screen.
+    sx = (int)((float)sx * wmap_zoom_of(wmap_info) + 0.5f);
+    sy = (int)((float)sy * wmap_zoom_of(wmap_info) + 0.5f);
 
     dx = 0;
     dy = 0;
@@ -3172,11 +3278,14 @@ void wmap_ui_scroll_internal(int direction, int scale)
         wmap_info->field_38 = wmap_info->field_64;
     }
 
-    // REMASTER: Zoomed out town map has its own limits (it may be centered).
-    if (wmap_zoom_of(wmap_info) > 1) {
-        wmap_info->field_34 = offset_x + dx;
-        wmap_info->field_38 = offset_y + dy;
-        wmap_town_zoom_clamp(wmap_info);
+    // REMASTER: Zoomed out town/world map has its own continuous limits.
+    if (wmap_zoom_of(wmap_info) > 1.001f) {
+        wmap_zoom_set_offsets(wmap_info,
+            wmap_offset_x_of(wmap_info) + (float)dx,
+            wmap_offset_y_of(wmap_info) + (float)dy);
+        wmap_zoom_clamp(wmap_info);
+    } else {
+        wmap_zoom_sync_offsets(wmap_info);
     }
 
     dx = wmap_info->field_34 - offset_x;
@@ -3189,7 +3298,7 @@ void wmap_ui_scroll_internal(int direction, int scale)
         return;
     }
 
-    if (wmap_ui_mode != WMAP_UI_MODE_TOWN || wmap_zoom_of(wmap_info) > 1) {
+    if (wmap_ui_mode != WMAP_UI_MODE_TOWN || wmap_zoom_of(wmap_info) > 1.001f) {
         wmap_info->refresh_rect(&(wmap_info->rect));
         return;
     }
@@ -3262,11 +3371,12 @@ void wmap_ui_scroll_internal(int direction, int scale)
 // 0x563AC0
 void sub_563AC0(int x, int y, WmapCoords* coords)
 {
-    // REMASTER: Zoomed out town map: one view pixel is `zoom` map pixels.
-    int zoom = wmap_zoom_of(&(wmap_ui_mode_info[wmap_ui_mode]));
+    // REMASTER: Continuous zoom on town & world maps: one view pixel is `zoom` map pixels.
+    WmapInfo* wmap_info = &(wmap_ui_mode_info[wmap_ui_mode]);
+    float zoom = wmap_zoom_of(wmap_info);
 
-    coords->x = (x - wmap_ui_mode_info[wmap_ui_mode].rect.x) * zoom + wmap_ui_mode_info[wmap_ui_mode].field_34;
-    coords->y = (y - wmap_ui_mode_info[wmap_ui_mode].rect.y - wmap_ui_window_frame.y) * zoom + wmap_ui_mode_info[wmap_ui_mode].field_38;
+    coords->x = (int)floorf((float)(x - wmap_info->rect.x) * zoom + wmap_offset_x_of(wmap_info) + 0.5f);
+    coords->y = (int)floorf((float)(y - wmap_info->rect.y - wmap_ui_window_frame.y) * zoom + wmap_offset_y_of(wmap_info) + 0.5f);
 }
 
 // 0x563B10
@@ -3297,11 +3407,12 @@ void sub_563B10(int x, int y, WmapCoords* coords)
 // 0x563C00
 void sub_563C00(int x, int y, WmapCoords* coords)
 {
-    // REMASTER: Zoomed out town map: one view pixel is `zoom` map pixels.
-    int zoom = wmap_zoom_of(&(wmap_ui_mode_info[wmap_ui_mode]));
+    // REMASTER: Continuous zoom on town & world maps: one view pixel is `zoom` map pixels.
+    WmapInfo* wmap_info = &(wmap_ui_mode_info[wmap_ui_mode]);
+    float zoom = wmap_zoom_of(wmap_info);
 
-    coords->x = (x - wmap_ui_mode_info[wmap_ui_mode].rect.x) * zoom + wmap_ui_mode_info[wmap_ui_mode].field_34;
-    coords->y = (y - wmap_ui_mode_info[wmap_ui_mode].rect.y - wmap_ui_window_frame.y) * zoom + wmap_ui_mode_info[wmap_ui_mode].field_38;
+    coords->x = (int)floorf((float)(x - wmap_info->rect.x) * zoom + wmap_offset_x_of(wmap_info) + 0.5f);
+    coords->y = (int)floorf((float)(y - wmap_info->rect.y - wmap_ui_window_frame.y) * zoom + wmap_offset_y_of(wmap_info) + 0.5f);
 }
 
 // 0x563C60
@@ -3404,10 +3515,10 @@ bool find_note_by_coords_mode(WmapCoords* coords, int* id_ptr, WmapUiMode mode)
 
     wmap_info = &(wmap_ui_mode_info[mode]);
 
-    // REMASTER: Icons keep their size on a zoomed out town map, so they cover
+    // REMASTER: Icons keep their size on a zoomed out map, so they cover
     // more of the map.
-    dx *= wmap_zoom_of(wmap_info);
-    dy *= wmap_zoom_of(wmap_info);
+    dx = (int)((float)dx * wmap_zoom_of(wmap_info) + 0.5f);
+    dy = (int)((float)dy * wmap_zoom_of(wmap_info) + 0.5f);
 
     if (wmap_info->notes != NULL) {
         for (idx = *wmap_info->num_notes - 1; idx >= 0; idx--) {
@@ -4622,9 +4733,8 @@ void wmap_world_refresh_rect(TigRect* rect)
 
     tmp_rect = *rect;
 
-    tig_window_fill(wmap_ui_window, &tmp_rect, tig_color_make(0, 0, 0));
-
     if (wmap_info->field_68[0] == '\0') {
+        tig_window_fill(wmap_ui_window, &tmp_rect, tig_color_make(0, 0, 0));
         return;
     }
 
@@ -4646,6 +4756,14 @@ void wmap_world_refresh_rect(TigRect* rect)
         tig_debug_printf("WMapUI: Zoomed Blit: ERROR: Blit FAILED!\n");
         return;
     }
+
+    // REMASTER: Zoomed world map rendered cleanly from a persistent canvas
+    // without black flashes or tile seams.
+    if (wmap_zoom_of(wmap_info) > 1.001f) {
+        TigRect bounds = wmap_info->rect;
+        wmap_canvas_render(wmap_info, false, &bounds, &tmp_rect);
+    } else {
+    tig_window_fill(wmap_ui_window, &tmp_rect, tig_color_make(0, 0, 0));
 
     min_x = offset_x / wmap_info->tile_width;
     if (min_x < 0) {
@@ -4699,6 +4817,8 @@ void wmap_world_refresh_rect(TigRect* rect)
         }
     }
 
+    } // REMASTER: world map zoom
+
     art_blit_info.flags = 0;
     art_blit_info.src_rect = &src_rect;
     art_blit_info.dst_rect = &dst_rect;
@@ -4709,6 +4829,8 @@ void wmap_world_refresh_rect(TigRect* rect)
     vb_dst_rect.x = 0;
     vb_dst_rect.y = 0;
 
+    // REMASTER: Keep world-map overlays aligned with `wmap_info->rect` and smooth zoom.
+    tmp_rect = wmap_info->rect;
     for (idx = 0; idx < *wmap_info->num_notes; idx++) {
         note = &(wmap_info->notes[idx]);
         if (wmap_note_type_info[note->type].enabled
@@ -4728,8 +4850,8 @@ void wmap_world_refresh_rect(TigRect* rect)
         sub_566D10(WMAP_NOTE_TYPE_NEW_LOC, &coords, &tmp_rect, rect, wmap_info);
     }
 
-    offset_x = wmap_info->field_3C.x - wmap_note_type_info[WMAP_NOTE_TYPE_CROSS].width / 2 - wmap_info->field_34;
-    offset_y = wmap_info->field_3C.y + wmap_note_type_info[WMAP_NOTE_TYPE_CROSS].height / -2 - wmap_info->field_38;
+    offset_x = wmap_view_delta(wmap_info, wmap_info->field_3C.x, wmap_offset_x_of(wmap_info)) - wmap_note_type_info[WMAP_NOTE_TYPE_CROSS].width / 2; // REMASTER: zoom
+    offset_y = wmap_view_delta(wmap_info, wmap_info->field_3C.y, wmap_offset_y_of(wmap_info)) - wmap_note_type_info[WMAP_NOTE_TYPE_CROSS].height / 2;
 
     vb_dst_rect.x = offset_x + tmp_rect.x;
     vb_dst_rect.y = offset_y + tmp_rect.y;
@@ -4787,8 +4909,8 @@ void sub_565D00(WmapNote* note, TigRect* a2, TigRect* a3)
     if ((note->flags & 0x4) != 0) {
         x = 0;
         y = 0;
-        dx = a2->x + wmap_view_delta(&(wmap_ui_mode_info[wmap_ui_mode]), note->coords.x, wmap_ui_mode_info[wmap_ui_mode].field_34); // REMASTER: zoom
-        dy = a2->y + wmap_view_delta(&(wmap_ui_mode_info[wmap_ui_mode]), note->coords.y, wmap_ui_mode_info[wmap_ui_mode].field_38);
+        dx = a2->x + wmap_view_delta(&(wmap_ui_mode_info[wmap_ui_mode]), note->coords.x, wmap_offset_x_of(&(wmap_ui_mode_info[wmap_ui_mode]))); // REMASTER: zoom
+        dy = a2->y + wmap_view_delta(&(wmap_ui_mode_info[wmap_ui_mode]), note->coords.y, wmap_offset_y_of(&(wmap_ui_mode_info[wmap_ui_mode])));
 
         if (wmap_ui_mode == WMAP_UI_MODE_WORLD && note->id <= area_count()) {
             area_get_wm_offset(note->id, &x, &y);
@@ -4941,415 +5063,751 @@ void sub_565F00(TigVideoBuffer* video_buffer, TigRect* rect)
     }
 }
 
-// REMASTER: Town map zoom --------------------------------------------------
+// REMASTER: Smooth continuous map zoom & persistent baked canvas --------------
 //
-// The town map is drawn from tiles at its own scale. Zooming out by `zoom`
-// shows `zoom` times more of it: each tile is reduced once per zoom level by
-// averaging (so the picture stays clean), cached, and the full-size tile is
-// released (a big town has thousands of tiles). Map coordinates (notes,
-// routes, the player, clicks) are unchanged; only their position in the view
-// is divided by the zoom. While zoomed out the scroll offset is kept a
-// multiple of the zoom so tiles land on whole pixels.
+// Both the town map and world map support smooth continuous zoom (mouse wheel
+// anchored under the cursor) and direct mouse-drag panning. To eliminate the
+// black seam lines and sweeping black bands of per-zoom tile reduction, tiles
+// are baked once (with exact fog-of-war shading) into a persistent continuous
+// RGBA buffer (`scale = 1` for small/medium maps, `scale = 2` for huge maps
+// like Tarant and the world map). Zooming to any level samples that single
+// continuous canvas with bilinear / supersampled filtering into a reusable
+// view buffer and blits atomically with zero flicker.
 
-#define WMAP_TOWN_ZOOM_MAX 4
+#define WMAP_MAP_BAKE_BUDGET_MS 18
+#define WMAP_MAP_ZOOM_STEP 1.22f
 
-static int wmap_town_zoom = 1;
-static TigVideoBuffer** wmap_town_small_tiles;
-static int wmap_town_small_tiles_count;
-static int wmap_town_small_tiles_zoom;
-static int wmap_town_small_tiles_map;
+typedef struct WmapCanvas {
+    uint32_t* pixels;
+    int width;
+    int height;
+    int scale;
+    int map_id;
+    int num_tiles;
+    uint8_t* tile_state; // 0 = unbaked, 1 = unexplored, 2 = baked
+} WmapCanvas;
 
-// Fog of war of each tile (`townmap_tile_blit_info` looks files up in the
-// archives, far too slow for hundreds of tiles per redraw). Kept while the map
-// is open: the explored area does not change until the player moves.
-typedef struct WmapTownTileFog {
-    uint8_t state; // 0 = not computed, 1 = hidden, 2 = drawn
-    unsigned int flags;
-    tig_color_t lerp_colors[4];
-} WmapTownTileFog;
+typedef struct WmapZoomState {
+    float zoom;
+    float zoom_target;
+    float offset_x;
+    float offset_y;
+    int anchor_x;
+    int anchor_y;
+    bool has_anchor;
+    bool pending_bake;
+} WmapZoomState;
 
-static WmapTownTileFog* wmap_town_tile_fog;
-static int wmap_town_tile_fog_count;
+static WmapCanvas wmap_town_canvas;
+static WmapCanvas wmap_world_canvas;
+static WmapZoomState wmap_town_zstate = { 1.0f, 1.0f, 0.0f, 0.0f, 0, 0, false, false };
+static WmapZoomState wmap_world_zstate = { 1.0f, 1.0f, 0.0f, 0.0f, 0, 0, false, false };
+static TigVideoBuffer* wmap_view_buffer;
+static int wmap_view_buffer_w;
+static int wmap_view_buffer_h;
+static Uint64 wmap_zoom_last_ns;
 
-static bool wmap_town_tile_fog_get(int idx, TigVideoBufferBlitInfo* vb_blit_info)
+static WmapZoomState* wmap_zstate_of(WmapInfo* wmap_info)
 {
-    WmapTownTileFog* fog;
-    int num_tiles = wmap_ui_mode_info[WMAP_UI_MODE_TOWN].num_tiles;
-
-    if (wmap_town_tile_fog == NULL || wmap_town_tile_fog_count != num_tiles) {
-        if (wmap_town_tile_fog != NULL) {
-            FREE(wmap_town_tile_fog);
-        }
-        wmap_town_tile_fog = (WmapTownTileFog*)CALLOC(sizeof(*wmap_town_tile_fog), num_tiles);
-        wmap_town_tile_fog_count = num_tiles;
+    if (wmap_info == &(wmap_ui_mode_info[WMAP_UI_MODE_TOWN])) {
+        return &wmap_town_zstate;
     }
-
-    fog = &(wmap_town_tile_fog[idx]);
-    if (fog->state == 0) {
-        TigVideoBufferBlitInfo info;
-
-        SDL_zero(info);
-        if (townmap_tile_blit_info(wmap_ui_townmap, idx, &info)) {
-            fog->state = 2;
-            fog->flags = info.flags;
-            SDL_memcpy(fog->lerp_colors, info.lerp_colors, sizeof(fog->lerp_colors));
-        } else {
-            fog->state = 1;
-        }
+    if (wmap_info == &(wmap_ui_mode_info[WMAP_UI_MODE_WORLD])) {
+        return &wmap_world_zstate;
     }
-
-    if (fog->state != 2) {
-        return false;
-    }
-
-    vb_blit_info->flags = fog->flags;
-    SDL_memcpy(vb_blit_info->lerp_colors, fog->lerp_colors, sizeof(fog->lerp_colors));
-    return true;
+    return NULL;
 }
 
-static int wmap_floor_div(int value, int divisor)
+static float wmap_zoom_max_for(WmapInfo* wmap_info)
 {
-    return value >= 0 ? value / divisor : -((-value + divisor - 1) / divisor);
+    float fit_x;
+    float fit_y;
+    float fit;
+
+    if (wmap_info == NULL || wmap_info->rect.width <= 0 || wmap_info->rect.height <= 0
+        || wmap_info->map_width <= 0 || wmap_info->map_height <= 0) {
+        return 1.0f;
+    }
+
+    fit_x = (float)wmap_info->map_width / (float)wmap_info->rect.width;
+    fit_y = (float)wmap_info->map_height / (float)wmap_info->rect.height;
+    fit = fit_x > fit_y ? fit_x : fit_y;
+    if (fit < 1.0f) {
+        fit = 1.0f;
+    }
+    return fit;
 }
 
-int wmap_zoom_of(WmapInfo* wmap_info)
+static float wmap_zoom_of(WmapInfo* wmap_info)
 {
-    return wmap_info == &(wmap_ui_mode_info[WMAP_UI_MODE_TOWN]) ? wmap_town_zoom : 1;
+    WmapZoomState* zs = wmap_zstate_of(wmap_info);
+    return (zs != NULL && zs->zoom > 1.0f) ? zs->zoom : 1.0f;
+}
+
+static float wmap_offset_x_of(WmapInfo* wmap_info)
+{
+    WmapZoomState* zs = wmap_zstate_of(wmap_info);
+    if (zs != NULL && zs->zoom > 1.001f) {
+        return zs->offset_x;
+    }
+    return (float)wmap_info->field_34;
+}
+
+static float wmap_offset_y_of(WmapInfo* wmap_info)
+{
+    WmapZoomState* zs = wmap_zstate_of(wmap_info);
+    if (zs != NULL && zs->zoom > 1.001f) {
+        return zs->offset_y;
+    }
+    return (float)wmap_info->field_38;
 }
 
 // Position in the view (relative to the map rect) of a map coordinate.
-int wmap_view_delta(WmapInfo* wmap_info, int coord, int offset)
+static int wmap_view_delta(WmapInfo* wmap_info, int coord, float offset)
 {
-    return wmap_floor_div(coord - offset, wmap_zoom_of(wmap_info));
-}
-
-// Recomputes the scroll limits of the town map for the current zoom.
-void wmap_town_zoom_limits(WmapInfo* wmap_info)
-{
-    wmap_info->field_60 = wmap_info->map_width - wmap_info->rect.width * wmap_town_zoom;
-    wmap_info->field_64 = wmap_info->map_height - wmap_info->rect.height * wmap_town_zoom;
-}
-
-static int wmap_town_zoom_clamp_axis(int offset, int limit)
-{
-    if (limit < 0) {
-        // The whole map fits: center it.
-        offset = limit / 2;
-    } else if (offset < 0) {
-        offset = 0;
-    } else if (offset > limit) {
-        offset = limit;
+    float zoom = wmap_zoom_of(wmap_info);
+    if (zoom <= 1.001f) {
+        return coord - (int)floorf(offset + 0.5f);
     }
-
-    return wmap_floor_div(offset, wmap_town_zoom) * wmap_town_zoom;
+    return (int)floorf(((float)coord - offset) / zoom + 0.5f);
 }
 
-// Keeps the scroll offset of a zoomed out town map valid.
-void wmap_town_zoom_clamp(WmapInfo* wmap_info)
+static void wmap_zoom_sync_offsets(WmapInfo* wmap_info)
 {
-    wmap_info->field_34 = wmap_town_zoom_clamp_axis(wmap_info->field_34, wmap_info->field_60);
-    wmap_info->field_38 = wmap_town_zoom_clamp_axis(wmap_info->field_38, wmap_info->field_64);
+    WmapZoomState* zs = wmap_zstate_of(wmap_info);
+    if (zs != NULL) {
+        zs->offset_x = (float)wmap_info->field_34;
+        zs->offset_y = (float)wmap_info->field_38;
+    }
 }
 
-void wmap_town_small_tiles_free(void)
+static void wmap_zoom_set_offsets(WmapInfo* wmap_info, float ox, float oy)
 {
-    int index;
+    WmapZoomState* zs = wmap_zstate_of(wmap_info);
+    if (zs != NULL) {
+        zs->offset_x = ox;
+        zs->offset_y = oy;
+    }
+    wmap_info->field_34 = (int)floorf(ox + 0.5f);
+    wmap_info->field_38 = (int)floorf(oy + 0.5f);
+}
 
-    if (wmap_town_small_tiles != NULL) {
-        for (index = 0; index < wmap_town_small_tiles_count; index++) {
-            if (wmap_town_small_tiles[index] != NULL) {
-                tig_video_buffer_destroy(wmap_town_small_tiles[index]);
-            }
+static void wmap_zoom_limits(WmapInfo* wmap_info)
+{
+    float zoom = wmap_zoom_of(wmap_info);
+    float max_z = wmap_zoom_max_for(wmap_info);
+    WmapZoomState* zs = wmap_zstate_of(wmap_info);
+
+    if (zs != NULL) {
+        if (zs->zoom > max_z) {
+            zs->zoom = max_z;
         }
-        FREE(wmap_town_small_tiles);
-        wmap_town_small_tiles = NULL;
+        if (zs->zoom_target > max_z) {
+            zs->zoom_target = max_z;
+        }
+        zoom = zs->zoom;
     }
 
-    wmap_town_small_tiles_count = 0;
-    wmap_town_small_tiles_zoom = 0;
-    wmap_town_small_tiles_map = TOWNMAP_NONE;
+    wmap_info->field_60 = (int)floorf((float)wmap_info->map_width - (float)wmap_info->rect.width * zoom + 0.5f);
+    wmap_info->field_64 = (int)floorf((float)wmap_info->map_height - (float)wmap_info->rect.height * zoom + 0.5f);
 }
 
-// The explored area may have grown since the map was last open.
-static void wmap_town_tile_fog_free(void)
+static float wmap_zoom_clamp_axis_f(float offset, float map_len, float view_len)
 {
-    if (wmap_town_tile_fog != NULL) {
-        FREE(wmap_town_tile_fog);
-        wmap_town_tile_fog = NULL;
+    float limit = map_len - view_len;
+    if (limit <= 0.0f) {
+        // The whole map fits along this axis: keep it smoothly centered.
+        return limit * 0.5f;
     }
-    wmap_town_tile_fog_count = 0;
+    if (offset < 0.0f) {
+        return 0.0f;
+    }
+    if (offset > limit) {
+        return limit;
+    }
+    return offset;
 }
 
-// Changes the zoom of the town map, keeping the same spot in the middle.
-void wmap_town_zoom_set(int zoom)
+static void wmap_zoom_clamp(WmapInfo* wmap_info)
 {
-    WmapInfo* wmap_info = &(wmap_ui_mode_info[WMAP_UI_MODE_TOWN]);
-    int max_zoom;
-    int center_x;
-    int center_y;
+    WmapZoomState* zs = wmap_zstate_of(wmap_info);
+    float zoom = wmap_zoom_of(wmap_info);
+    float ox = zs != NULL ? zs->offset_x : (float)wmap_info->field_34;
+    float oy = zs != NULL ? zs->offset_y : (float)wmap_info->field_38;
 
-    if (wmap_ui_mode != WMAP_UI_MODE_TOWN || wmap_info->map_width <= 0) {
+    ox = wmap_zoom_clamp_axis_f(ox, (float)wmap_info->map_width, (float)wmap_info->rect.width * zoom);
+    oy = wmap_zoom_clamp_axis_f(oy, (float)wmap_info->map_height, (float)wmap_info->rect.height * zoom);
+    wmap_zoom_set_offsets(wmap_info, ox, oy);
+    wmap_info->field_60 = (int)floorf((float)wmap_info->map_width - (float)wmap_info->rect.width * zoom + 0.5f);
+    wmap_info->field_64 = (int)floorf((float)wmap_info->map_height - (float)wmap_info->rect.height * zoom + 0.5f);
+}
+
+static void wmap_canvas_free(WmapCanvas* canvas)
+{
+    if (canvas->pixels != NULL) {
+        FREE(canvas->pixels);
+        canvas->pixels = NULL;
+    }
+    if (canvas->tile_state != NULL) {
+        FREE(canvas->tile_state);
+        canvas->tile_state = NULL;
+    }
+    canvas->width = 0;
+    canvas->height = 0;
+    canvas->scale = 0;
+    canvas->map_id = TOWNMAP_NONE;
+    canvas->num_tiles = 0;
+}
+
+static void wmap_canvas_free_all(void)
+{
+    wmap_canvas_free(&wmap_town_canvas);
+    wmap_canvas_free(&wmap_world_canvas);
+    if (wmap_view_buffer != NULL) {
+        tig_video_buffer_destroy(wmap_view_buffer);
+        wmap_view_buffer = NULL;
+        wmap_view_buffer_w = 0;
+        wmap_view_buffer_h = 0;
+    }
+}
+
+// Called when closing or reopening a town map: explored tiles may have grown
+// since last open, so mark tiles unbaked while reusing the allocated buffer.
+static void wmap_town_canvas_invalidate_fog(void)
+{
+    if (wmap_town_canvas.tile_state != NULL) {
+        memset(wmap_town_canvas.tile_state, 0, (size_t)wmap_town_canvas.num_tiles);
+    }
+    if (wmap_town_canvas.pixels != NULL) {
+        memset(wmap_town_canvas.pixels, 0, (size_t)wmap_town_canvas.width * (size_t)wmap_town_canvas.height * sizeof(uint32_t));
+    }
+    wmap_town_zstate.pending_bake = false;
+}
+
+static void wmap_zoom_apply_value(WmapInfo* wmap_info, float new_zoom, float anchor_vx, float anchor_vy)
+{
+    WmapZoomState* zs = wmap_zstate_of(wmap_info);
+    float old_zoom;
+    float old_ox;
+    float old_oy;
+    float map_x;
+    float map_y;
+    float new_ox;
+    float new_oy;
+
+    if (zs == NULL || wmap_info->map_width <= 0 || wmap_info->map_height <= 0) {
         return;
     }
 
-    // No further than needed to see the whole map.
-    max_zoom = 1;
-    while (max_zoom < WMAP_TOWN_ZOOM_MAX
-        && (wmap_info->rect.width * max_zoom < wmap_info->map_width
-            || wmap_info->rect.height * max_zoom < wmap_info->map_height)) {
-        max_zoom++;
-    }
+    old_zoom = zs->zoom > 1.0f ? zs->zoom : 1.0f;
+    old_ox = old_zoom > 1.001f ? zs->offset_x : (float)wmap_info->field_34;
+    old_oy = old_zoom > 1.001f ? zs->offset_y : (float)wmap_info->field_38;
 
-    if (zoom < 1) {
-        zoom = 1;
-    } else if (zoom > max_zoom) {
-        zoom = max_zoom;
-    }
+    map_x = old_ox + anchor_vx * old_zoom;
+    map_y = old_oy + anchor_vy * old_zoom;
 
-    if (zoom == wmap_town_zoom) {
-        return;
-    }
+    zs->zoom = new_zoom;
+    new_ox = map_x - anchor_vx * new_zoom;
+    new_oy = map_y - anchor_vy * new_zoom;
 
-    center_x = wmap_info->field_34 + wmap_info->rect.width * wmap_town_zoom / 2;
-    center_y = wmap_info->field_38 + wmap_info->rect.height * wmap_town_zoom / 2;
-
-    wmap_town_zoom = zoom;
-    wmap_town_zoom_limits(wmap_info);
-
-    wmap_info->field_34 = center_x - wmap_info->rect.width * zoom / 2;
-    wmap_info->field_38 = center_y - wmap_info->rect.height * zoom / 2;
-
-    if (zoom > 1) {
-        wmap_town_zoom_clamp(wmap_info);
-    } else {
-        // Original limits at full size.
-        wmap_info->field_34 = SDL_clamp(wmap_info->field_34, 0, SDL_max(wmap_info->field_60, 0));
-        wmap_info->field_38 = SDL_clamp(wmap_info->field_38, 0, SDL_max(wmap_info->field_64, 0));
-    }
+    wmap_zoom_set_offsets(wmap_info, new_ox, new_oy);
+    wmap_zoom_clamp(wmap_info);
 
     if (wmap_info->refresh_rect != NULL) {
         wmap_info->refresh_rect(&(wmap_info->rect));
     }
 }
 
-// Returns the reduced copy of a town map tile for the current zoom.
-static TigVideoBuffer* wmap_town_small_tile(int idx, int col, int row, int* width_ptr, int* height_ptr)
+static void wmap_zoom_step_at(WmapInfo* wmap_info, int wheel_dy, int screen_x, int screen_y)
 {
-    WmapInfo* wmap_info = &(wmap_ui_mode_info[WMAP_UI_MODE_TOWN]);
+    WmapZoomState* zs = wmap_zstate_of(wmap_info);
+    float max_z;
+    float target;
+
+    if (zs == NULL || wmap_info->map_width <= 0 || wmap_info->map_height <= 0) {
+        return;
+    }
+
+    max_z = wmap_zoom_max_for(wmap_info);
+    target = zs->zoom_target > 1.0f ? zs->zoom_target : 1.0f;
+
+    if (wheel_dy < 0) {
+        target *= WMAP_MAP_ZOOM_STEP;
+    } else if (wheel_dy > 0) {
+        target /= WMAP_MAP_ZOOM_STEP;
+    }
+
+    if (target < 1.04f) {
+        target = 1.0f;
+    } else if (target > max_z) {
+        target = max_z;
+    }
+
+    zs->anchor_x = SDL_clamp(screen_x - wmap_info->rect.x, 0, wmap_info->rect.width);
+    zs->anchor_y = SDL_clamp(screen_y - wmap_info->rect.y - wmap_ui_window_frame.y, 0, wmap_info->rect.height);
+    zs->has_anchor = true;
+    zs->zoom_target = target;
+
+    // Step immediately so the very first frame feels responsive.
+    if (SDL_fabsf(zs->zoom_target - zs->zoom) > 0.001f) {
+        float next_z = zs->zoom + (zs->zoom_target - zs->zoom) * 0.38f;
+        if (SDL_fabsf(zs->zoom_target - next_z) <= 0.003f) {
+            next_z = zs->zoom_target;
+        }
+        wmap_zoom_apply_value(wmap_info, next_z, (float)zs->anchor_x, (float)zs->anchor_y);
+    }
+}
+
+static void wmap_zoom_pan_by(WmapInfo* wmap_info, float delta_view_x, float delta_view_y)
+{
+    WmapZoomState* zs = wmap_zstate_of(wmap_info);
+    float zoom = wmap_zoom_of(wmap_info);
+    float old_ox = wmap_offset_x_of(wmap_info);
+    float old_oy = wmap_offset_y_of(wmap_info);
+    float new_ox = old_ox + delta_view_x * zoom;
+    float new_oy = old_oy + delta_view_y * zoom;
+
+    if (zs != NULL) {
+        zs->has_anchor = false;
+    }
+
+    wmap_zoom_set_offsets(wmap_info, new_ox, new_oy);
+    wmap_zoom_clamp(wmap_info);
+
+    if (SDL_fabsf(wmap_offset_x_of(wmap_info) - old_ox) > 0.01f
+        || SDL_fabsf(wmap_offset_y_of(wmap_info) - old_oy) > 0.01f) {
+        if (wmap_info->refresh_rect != NULL) {
+            wmap_info->refresh_rect(&(wmap_info->rect));
+        }
+    }
+}
+
+// Ensures the persistent canvas matches the current map and allocates it once.
+static bool wmap_canvas_ensure(WmapCanvas* canvas, WmapInfo* wmap_info, bool is_town)
+{
+    int map_id = is_town ? wmap_ui_townmap : 1;
+    int scale = 1;
+    int cw;
+    int ch;
+
+    if (wmap_info->map_width <= 0 || wmap_info->map_height <= 0 || wmap_info->num_tiles <= 0) {
+        return false;
+    }
+
+    // Use 1:1 for all small/medium maps (up to ~6.5M px = 26 MB) and 1:2 for
+    // huge maps (Tarant = 2528x1264 = 12 MB, World Map = 1000x1000 = 4 MB).
+    if (!is_town || (int64_t)wmap_info->map_width * (int64_t)wmap_info->map_height > 6500000) {
+        scale = 2;
+    }
+
+    cw = (wmap_info->map_width + scale - 1) / scale;
+    ch = (wmap_info->map_height + scale - 1) / scale;
+
+    if (canvas->pixels != NULL
+        && canvas->map_id == map_id
+        && canvas->width == cw
+        && canvas->height == ch
+        && canvas->scale == scale
+        && canvas->num_tiles == wmap_info->num_tiles) {
+        return true;
+    }
+
+    wmap_canvas_free(canvas);
+    canvas->pixels = (uint32_t*)CALLOC((size_t)cw * (size_t)ch, sizeof(uint32_t));
+    canvas->tile_state = (uint8_t*)CALLOC((size_t)wmap_info->num_tiles, sizeof(uint8_t));
+    if (canvas->pixels == NULL || canvas->tile_state == NULL) {
+        wmap_canvas_free(canvas);
+        return false;
+    }
+
+    canvas->width = cw;
+    canvas->height = ch;
+    canvas->scale = scale;
+    canvas->map_id = map_id;
+    canvas->num_tiles = wmap_info->num_tiles;
+    return true;
+}
+
+// Bakes one map tile (with exact bilinear fog-of-war on town maps) into the
+// persistent canvas once, then immediately unloads the tile BMP.
+static void wmap_canvas_bake_tile(WmapCanvas* canvas, WmapInfo* wmap_info, bool is_town, bool waitable, int col, int row)
+{
+    int idx = col + row * wmap_info->num_hor_tiles;
     WmapTile* entry = &(wmap_info->tiles[idx]);
-    int zoom = wmap_town_zoom;
-    int tile_width = wmap_info->tile_width;
-    int tile_height = wmap_info->tile_height;
-    int x0 = col * tile_width / zoom;
-    int y0 = row * tile_height / zoom;
-    int width = (col + 1) * tile_width / zoom - x0;
-    int height = (row + 1) * tile_height / zoom - y0;
-    TigVideoBufferCreateInfo vb_create_info;
-    TigVideoBuffer* small;
+    TigVideoBufferBlitInfo fog;
+    bool has_fog = false;
     TigVideoBufferData src_data;
-    TigVideoBufferData dst_data;
-    int x;
-    int y;
+    int s = canvas->scale;
+    int tw = wmap_info->tile_width;
+    int th = wmap_info->tile_height;
+    int dst_x0 = (col * tw) / s;
+    int dst_y0 = (row * th) / s;
+    int dst_x1 = ((col + 1) * tw + s - 1) / s;
+    int dst_y1 = ((row + 1) * th + s - 1) / s;
+    int dx;
+    int dy;
+    float tl_r = 255.0f, tl_g = 255.0f, tl_b = 255.0f;
+    float tr_r = 255.0f, tr_g = 255.0f, tr_b = 255.0f;
+    float br_r = 255.0f, br_g = 255.0f, br_b = 255.0f;
+    float bl_r = 255.0f, bl_g = 255.0f, bl_b = 255.0f;
 
-    *width_ptr = width;
-    *height_ptr = height;
-
-    if (wmap_town_small_tiles == NULL
-        || wmap_town_small_tiles_zoom != zoom
-        || wmap_town_small_tiles_map != wmap_ui_townmap
-        || wmap_town_small_tiles_count != wmap_info->num_tiles) {
-        wmap_town_small_tiles_free();
-        wmap_town_small_tiles = (TigVideoBuffer**)CALLOC(sizeof(*wmap_town_small_tiles), wmap_info->num_tiles);
-        wmap_town_small_tiles_count = wmap_info->num_tiles;
-        wmap_town_small_tiles_zoom = zoom;
-        wmap_town_small_tiles_map = wmap_ui_townmap;
+    if (canvas->tile_state[idx] != 0) {
+        return;
     }
 
-    if (wmap_town_small_tiles[idx] != NULL) {
-        return wmap_town_small_tiles[idx];
+    if (is_town && !waitable) {
+        SDL_zero(fog);
+        if (!townmap_tile_blit_info(wmap_ui_townmap, idx, &fog)) {
+            canvas->tile_state[idx] = 1;
+            return;
+        }
+        if ((fog.flags & TIG_VIDEO_BUFFER_BLIT_BLEND_COLOR_LERP) != 0) {
+            has_fog = true;
+            tl_r = (float)tig_color_get_red(fog.lerp_colors[0]);
+            tl_g = (float)tig_color_get_green(fog.lerp_colors[0]);
+            tl_b = (float)tig_color_get_blue(fog.lerp_colors[0]);
+            tr_r = (float)tig_color_get_red(fog.lerp_colors[1]);
+            tr_g = (float)tig_color_get_green(fog.lerp_colors[1]);
+            tr_b = (float)tig_color_get_blue(fog.lerp_colors[1]);
+            br_r = (float)tig_color_get_red(fog.lerp_colors[2]);
+            br_g = (float)tig_color_get_green(fog.lerp_colors[2]);
+            br_b = (float)tig_color_get_blue(fog.lerp_colors[2]);
+            bl_r = (float)tig_color_get_red(fog.lerp_colors[3]);
+            bl_g = (float)tig_color_get_green(fog.lerp_colors[3]);
+            bl_b = (float)tig_color_get_blue(fog.lerp_colors[3]);
+        }
     }
 
-    if (width <= 0 || height <= 0) {
-        return NULL;
+    if (!wmTileArtLockMode(is_town ? WMAP_UI_MODE_TOWN : WMAP_UI_MODE_WORLD, idx)
+        || (entry->flags & 0x1) == 0
+        || entry->video_buffer == NULL) {
+        canvas->tile_state[idx] = 1;
+        return;
     }
 
-    wmTileArtLockMode(WMAP_UI_MODE_TOWN, idx);
-    if ((entry->flags & 0x1) == 0 || entry->video_buffer == NULL) {
-        return NULL;
-    }
-
-    vb_create_info.flags = TIG_VIDEO_BUFFER_CREATE_SYSTEM_MEMORY;
-    vb_create_info.width = width;
-    vb_create_info.height = height;
-    vb_create_info.background_color = 0;
-    vb_create_info.color_key = 0;
-    if (tig_video_buffer_create(&vb_create_info, &small) != TIG_OK) {
-        return NULL;
-    }
+    if (dst_x1 > canvas->width) dst_x1 = canvas->width;
+    if (dst_y1 > canvas->height) dst_y1 = canvas->height;
 
     tig_video_buffer_lock(entry->video_buffer);
-    tig_video_buffer_lock(small);
     tig_video_buffer_data(entry->video_buffer, &src_data);
-    tig_video_buffer_data(small, &dst_data);
 
-    if (src_data.pixels != NULL && dst_data.pixels != NULL && src_data.bpp == 32) {
-        for (y = 0; y < height; y++) {
-            // Source rows covered by this pixel, clipped to the tile.
-            int sy0 = SDL_max((y0 + y) * zoom - row * tile_height, 0);
-            int sy1 = SDL_min((y0 + y + 1) * zoom - row * tile_height, SDL_min(tile_height, src_data.height));
-            uint32_t* dst = (uint32_t*)((uint8_t*)dst_data.pixels + y * dst_data.pitch);
+    if (src_data.pixels != NULL && src_data.bpp == 32 && src_data.width > 0 && src_data.height > 0) {
+        for (dy = dst_y0; dy < dst_y1; dy++) {
+            int sy_base = dy * s - row * th;
+            float fy = ((float)sy_base + 0.5f * (float)s) / (float)th;
+            float left_r = tl_r + (bl_r - tl_r) * fy;
+            float left_g = tl_g + (bl_g - tl_g) * fy;
+            float left_b = tl_b + (bl_b - tl_b) * fy;
+            float right_r = tr_r + (br_r - tr_r) * fy;
+            float right_g = tr_g + (br_g - tr_g) * fy;
+            float right_b = tr_b + (br_b - tr_b) * fy;
+            uint32_t* dst_row = canvas->pixels + (size_t)dy * (size_t)canvas->width;
 
-            for (x = 0; x < width; x++) {
-                int sx0 = SDL_max((x0 + x) * zoom - col * tile_width, 0);
-                int sx1 = SDL_min((x0 + x + 1) * zoom - col * tile_width, SDL_min(tile_width, src_data.width));
+            for (dx = dst_x0; dx < dst_x1; dx++) {
+                int sx_base = dx * s - col * tw;
                 unsigned int r = 0;
                 unsigned int g = 0;
                 unsigned int b = 0;
                 unsigned int n = 0;
-                int sx;
-                int sy;
+                int oy;
+                int ox;
 
-                for (sy = sy0; sy < sy1; sy++) {
-                    const uint32_t* src = (const uint32_t*)((const uint8_t*)src_data.pixels + sy * src_data.pitch);
-                    for (sx = sx0; sx < sx1; sx++) {
-                        r += tig_color_get_red(src[sx]);
-                        g += tig_color_get_green(src[sx]);
-                        b += tig_color_get_blue(src[sx]);
+                for (oy = 0; oy < s; oy++) {
+                    int sy = SDL_clamp(sy_base + oy, 0, src_data.height - 1);
+                    const uint32_t* srow = (const uint32_t*)((const uint8_t*)src_data.pixels + sy * src_data.pitch);
+                    for (ox = 0; ox < s; ox++) {
+                        int sx = SDL_clamp(sx_base + ox, 0, src_data.width - 1);
+                        uint32_t px = srow[sx];
+                        r += tig_color_get_red(px);
+                        g += tig_color_get_green(px);
+                        b += tig_color_get_blue(px);
                         n++;
                     }
                 }
 
-                dst[x] = n != 0 ? tig_color_make(r / n, g / n, b / n) : tig_color_make(0, 0, 0);
+                r /= n;
+                g /= n;
+                b /= n;
+
+                if (has_fog) {
+                    float fx = ((float)sx_base + 0.5f * (float)s) / (float)tw;
+                    float fr = SDL_clamp(left_r + (right_r - left_r) * fx, 0.0f, 255.0f);
+                    float fg = SDL_clamp(left_g + (right_g - left_g) * fx, 0.0f, 255.0f);
+                    float fb = SDL_clamp(left_b + (right_b - left_b) * fx, 0.0f, 255.0f);
+                    r = (unsigned int)((float)r * fr / 255.0f + 0.5f);
+                    g = (unsigned int)((float)g * fg / 255.0f + 0.5f);
+                    b = (unsigned int)((float)b * fb / 255.0f + 0.5f);
+                }
+
+                dst_row[dx] = tig_color_make(r, g, b);
             }
         }
     }
 
-    tig_video_buffer_unlock(small);
     tig_video_buffer_unlock(entry->video_buffer);
-
-    // The full-size tile is no longer needed while zoomed out.
-    wmTileArtUnloadMode(WMAP_UI_MODE_TOWN, idx);
-
-    wmap_town_small_tiles[idx] = small;
-    return small;
+    wmTileArtUnloadMode(is_town ? WMAP_UI_MODE_TOWN : WMAP_UI_MODE_WORLD, idx);
+    canvas->tile_state[idx] = 2;
 }
 
-// Reducing a tile means reading it from the archives, so a zoomed out view
-// of a big town cannot be reduced at once without freezing the game. Each
-// redraw reduces tiles for at most this long; the rest are drawn on the next
-// frames (see `wmap_town_tick`).
-#define WMAP_TOWN_REDUCE_BUDGET_MS 6
-
-static bool wmap_town_pending;
-
-static bool wmap_town_small_tile_ready(int idx)
+static inline void wmap_canvas_sample_bilinear(const WmapCanvas* canvas, float cx, float cy, float* r_out, float* g_out, float* b_out)
 {
-    WmapInfo* wmap_info = &(wmap_ui_mode_info[WMAP_UI_MODE_TOWN]);
+    int x0 = (int)floorf(cx);
+    int y0 = (int)floorf(cy);
+    float tx = cx - (float)x0;
+    float ty = cy - (float)y0;
+    int x1 = x0 + 1;
+    int y1 = y0 + 1;
+    uint32_t c00;
+    uint32_t c10;
+    uint32_t c01;
+    uint32_t c11;
+    float w00;
+    float w10;
+    float w01;
+    float w11;
 
-    return wmap_town_small_tiles != NULL
-        && wmap_town_small_tiles_zoom == wmap_town_zoom
-        && wmap_town_small_tiles_map == wmap_ui_townmap
-        && wmap_town_small_tiles_count == wmap_info->num_tiles
-        && wmap_town_small_tiles[idx] != NULL;
+    x0 = SDL_clamp(x0, 0, canvas->width - 1);
+    x1 = SDL_clamp(x1, 0, canvas->width - 1);
+    y0 = SDL_clamp(y0, 0, canvas->height - 1);
+    y1 = SDL_clamp(y1, 0, canvas->height - 1);
+
+    c00 = canvas->pixels[(size_t)y0 * (size_t)canvas->width + (size_t)x0];
+    c10 = canvas->pixels[(size_t)y0 * (size_t)canvas->width + (size_t)x1];
+    c01 = canvas->pixels[(size_t)y1 * (size_t)canvas->width + (size_t)x0];
+    c11 = canvas->pixels[(size_t)y1 * (size_t)canvas->width + (size_t)x1];
+
+    w00 = (1.0f - tx) * (1.0f - ty);
+    w10 = tx * (1.0f - ty);
+    w01 = (1.0f - tx) * ty;
+    w11 = tx * ty;
+
+    *r_out = (float)tig_color_get_red(c00) * w00 + (float)tig_color_get_red(c10) * w10
+        + (float)tig_color_get_red(c01) * w01 + (float)tig_color_get_red(c11) * w11;
+    *g_out = (float)tig_color_get_green(c00) * w00 + (float)tig_color_get_green(c10) * w10
+        + (float)tig_color_get_green(c01) * w01 + (float)tig_color_get_green(c11) * w11;
+    *b_out = (float)tig_color_get_blue(c00) * w00 + (float)tig_color_get_blue(c10) * w10
+        + (float)tig_color_get_blue(c01) * w01 + (float)tig_color_get_blue(c11) * w11;
 }
 
-static bool wmap_town_tile_fog_ready(int idx)
+// Bakes any unbaked visible tiles (expanding from viewport center outward so
+// there are never sweeping black bands) and renders the continuous canvas into
+// `dirty_rect` in a single atomic blit.
+static void wmap_canvas_render(WmapInfo* wmap_info, bool is_town, TigRect* bounds, TigRect* dirty_rect)
 {
-    return wmap_town_tile_fog != NULL
-        && wmap_town_tile_fog_count == wmap_ui_mode_info[WMAP_UI_MODE_TOWN].num_tiles
-        && wmap_town_tile_fog[idx].state != 0;
-}
+    WmapCanvas* canvas = is_town ? &wmap_town_canvas : &wmap_world_canvas;
+    WmapZoomState* zs = wmap_zstate_of(wmap_info);
+    float zoom = wmap_zoom_of(wmap_info);
+    float ox = wmap_offset_x_of(wmap_info);
+    float oy = wmap_offset_y_of(wmap_info);
+    bool waitable = is_town ? townmap_is_waitable(wmap_ui_townmap) : true;
+    int min_col;
+    int min_row;
+    int max_col;
+    int max_row;
+    int center_col;
+    int center_row;
+    int max_ring;
+    int ring;
+    Uint64 start_ms = SDL_GetTicks();
+    TigRect clipped;
+    TigRect src_rect;
+    TigWindowBlitInfo win_blit;
+    TigVideoBufferData dst_data;
 
-// Called every frame: finishes a zoomed out view that ran out of time.
-static void wmap_town_tick(void)
-{
-    if (wmap_town_pending
-        && wmap_ui_mode == WMAP_UI_MODE_TOWN
-        && wmap_town_zoom > 1
-        && wmap_ui_mode_info[WMAP_UI_MODE_TOWN].refresh_rect != NULL) {
-        wmap_town_pending = false;
-        wmap_ui_mode_info[WMAP_UI_MODE_TOWN].refresh_rect(&(wmap_ui_mode_info[WMAP_UI_MODE_TOWN].rect));
+    if (!wmap_canvas_ensure(canvas, wmap_info, is_town)) {
+        return;
     }
-}
 
-// Draws the town map tiles reduced by the zoom into `dirty_rect`.
-void wmap_town_refresh_zoomed(TigRect* bounds, TigRect* dirty_rect, TigVideoBufferBlitInfo* vb_blit_info)
-{
-    WmapInfo* wmap_info = &(wmap_ui_mode_info[WMAP_UI_MODE_TOWN]);
-    int zoom = wmap_town_zoom;
-    int offset_x = wmap_info->field_34;
-    int offset_y = wmap_info->field_38;
-    int min_col = SDL_max(wmap_floor_div(offset_x, wmap_info->tile_width), 0);
-    int min_row = SDL_max(wmap_floor_div(offset_y, wmap_info->tile_height), 0);
-    int max_col = SDL_min(wmap_floor_div(offset_x + bounds->width * zoom - 1, wmap_info->tile_width) + 1, wmap_info->num_hor_tiles);
-    int max_row = SDL_min(wmap_floor_div(offset_y + bounds->height * zoom - 1, wmap_info->tile_height) + 1, wmap_info->num_vert_tiles);
-    bool waitable = townmap_is_waitable(wmap_ui_townmap);
-    Uint64 start = SDL_GetTicks();
-    int row;
-    int col;
+    min_col = SDL_clamp((int)floorf(ox / (float)wmap_info->tile_width), 0, wmap_info->num_hor_tiles - 1);
+    min_row = SDL_clamp((int)floorf(oy / (float)wmap_info->tile_height), 0, wmap_info->num_vert_tiles - 1);
+    max_col = SDL_clamp((int)floorf((ox + (float)bounds->width * zoom) / (float)wmap_info->tile_width), 0, wmap_info->num_hor_tiles - 1);
+    max_row = SDL_clamp((int)floorf((oy + (float)bounds->height * zoom) / (float)wmap_info->tile_height), 0, wmap_info->num_vert_tiles - 1);
 
+    center_col = (min_col + max_col) / 2;
+    center_row = (min_row + max_row) / 2;
+    max_ring = SDL_max(SDL_max(center_col - min_col, max_col - center_col),
+        SDL_max(center_row - min_row, max_row - center_row));
 
-    for (row = min_row; row < max_row; row++) {
-        for (col = min_col; col < max_col; col++) {
-            int idx = col + row * wmap_info->num_hor_tiles;
-            TigVideoBuffer* small;
-            TigRect tile_rect;
-            TigRect src_rect;
-            TigRect dst_rect;
-            TigRect lerp_rect;
-            int width;
-            int height;
+    if (zs != NULL) {
+        zs->pending_bake = false;
+    }
 
-            // Out of time: leave the tile for the next frame.
-            if ((!waitable && !wmap_town_tile_fog_ready(idx))
-                || !wmap_town_small_tile_ready(idx)) {
-                if (SDL_GetTicks() - start >= WMAP_TOWN_REDUCE_BUDGET_MS) {
-                    wmap_town_pending = true;
+    // Bake newly revealed tiles expanding from the center outward.
+    for (ring = 0; ring <= max_ring; ring++) {
+        int r0 = SDL_max(min_row, center_row - ring);
+        int r1 = SDL_min(max_row, center_row + ring);
+        int c0 = SDL_max(min_col, center_col - ring);
+        int c1 = SDL_min(max_col, center_col + ring);
+        int r;
+        int c;
+
+        for (r = r0; r <= r1; r++) {
+            for (c = c0; c <= c1; c++) {
+                int idx;
+                if (ring > 0 && r > r0 && r < r1 && c > c0 && c < c1) {
+                    c = c1 - 1;
                     continue;
                 }
+                idx = c + r * wmap_info->num_hor_tiles;
+                if (canvas->tile_state[idx] == 0) {
+                    if (SDL_GetTicks() - start_ms >= WMAP_MAP_BAKE_BUDGET_MS) {
+                        if (zs != NULL) {
+                            zs->pending_bake = true;
+                        }
+                        goto bake_done;
+                    }
+                    wmap_canvas_bake_tile(canvas, wmap_info, is_town, waitable, c, r);
+                }
             }
-
-            // Skip unknown tiles cheaply (they would be filled black).
-            if (!waitable && !wmap_town_tile_fog_get(idx, vb_blit_info)) {
-                continue;
-            }
-
-            tile_rect.x = bounds->x + col * wmap_info->tile_width / zoom - offset_x / zoom;
-            tile_rect.y = bounds->y + row * wmap_info->tile_height / zoom - offset_y / zoom;
-            tile_rect.width = (col + 1) * wmap_info->tile_width / zoom - col * wmap_info->tile_width / zoom;
-            tile_rect.height = (row + 1) * wmap_info->tile_height / zoom - row * wmap_info->tile_height / zoom;
-
-            if (tig_rect_intersection(&tile_rect, dirty_rect, &dst_rect) != TIG_OK) {
-                continue;
-            }
-
-            small = wmap_town_small_tile(idx, col, row, &width, &height);
-            if (small == NULL) {
-                continue;
-            }
-
-            src_rect.x = dst_rect.x - tile_rect.x;
-            src_rect.y = dst_rect.y - tile_rect.y;
-            src_rect.width = dst_rect.width;
-            src_rect.height = dst_rect.height;
-
-            if (waitable) {
-                vb_blit_info->flags = 0;
-            } else {
-                // Same fog of war as at full size, over the reduced tile.
-                wmap_town_tile_fog_get(idx, vb_blit_info);
-                lerp_rect.x = 0;
-                lerp_rect.y = 0;
-                lerp_rect.width = width;
-                lerp_rect.height = height;
-                vb_blit_info->lerp_rect = &lerp_rect;
-            }
-
-            vb_blit_info->src_video_buffer = small;
-            vb_blit_info->src_rect = &src_rect;
-            vb_blit_info->dst_rect = &dst_rect;
-            tig_video_buffer_blit(vb_blit_info);
         }
+    }
+bake_done:
+
+    if (tig_rect_intersection(bounds, dirty_rect, &clipped) != TIG_OK) {
+        return;
+    }
+
+    if (wmap_view_buffer == NULL
+        || wmap_view_buffer_w != bounds->width
+        || wmap_view_buffer_h != bounds->height) {
+        TigVideoBufferCreateInfo vb_ci;
+        if (wmap_view_buffer != NULL) {
+            tig_video_buffer_destroy(wmap_view_buffer);
+            wmap_view_buffer = NULL;
+        }
+        vb_ci.flags = TIG_VIDEO_BUFFER_CREATE_SYSTEM_MEMORY;
+        vb_ci.width = bounds->width;
+        vb_ci.height = bounds->height;
+        vb_ci.background_color = 0;
+        vb_ci.color_key = 0;
+        if (tig_video_buffer_create(&vb_ci, &wmap_view_buffer) != TIG_OK) {
+            wmap_view_buffer = NULL;
+            return;
+        }
+        wmap_view_buffer_w = bounds->width;
+        wmap_view_buffer_h = bounds->height;
+    }
+
+    tig_video_buffer_lock(wmap_view_buffer);
+    tig_video_buffer_data(wmap_view_buffer, &dst_data);
+    if (dst_data.pixels != NULL) {
+        int vx0 = clipped.x - bounds->x;
+        int vy0 = clipped.y - bounds->y;
+        int vx1 = vx0 + clipped.width;
+        int vy1 = vy0 + clipped.height;
+        float inv_scale = 1.0f / (float)canvas->scale;
+        float step = zoom * inv_scale;
+        float map_w = (float)wmap_info->map_width;
+        float map_h = (float)wmap_info->map_height;
+        uint32_t black = tig_color_make(0, 0, 0);
+        int vy;
+        int vx;
+
+        for (vy = vy0; vy < vy1; vy++) {
+            float my = oy + ((float)vy + 0.5f) * zoom;
+            uint32_t* row_ptr = (uint32_t*)((uint8_t*)dst_data.pixels + vy * dst_data.pitch);
+
+            if (my < 0.0f || my >= map_h) {
+                for (vx = vx0; vx < vx1; vx++) {
+                    row_ptr[vx] = black;
+                }
+                continue;
+            }
+
+            {
+                float cy = my * inv_scale - 0.5f;
+                for (vx = vx0; vx < vx1; vx++) {
+                    float mx = ox + ((float)vx + 0.5f) * zoom;
+                    float cx;
+                    float r;
+                    float g;
+                    float b;
+
+                    if (mx < 0.0f || mx >= map_w) {
+                        row_ptr[vx] = black;
+                        continue;
+                    }
+
+                    cx = mx * inv_scale - 0.5f;
+                    if (step <= 1.55f) {
+                        wmap_canvas_sample_bilinear(canvas, cx, cy, &r, &g, &b);
+                    } else {
+                        // 4-tap rotated supersampling keeps zoomed-out roads and
+                        // buildings crisp and free of shimmer or seam artifacts.
+                        float o = step * 0.25f;
+                        float r0, g0, b0, r1, g1, b1, r2, g2, b2, r3, g3, b3;
+                        wmap_canvas_sample_bilinear(canvas, cx - o, cy - o * 0.5f, &r0, &g0, &b0);
+                        wmap_canvas_sample_bilinear(canvas, cx + o, cy + o * 0.5f, &r1, &g1, &b1);
+                        wmap_canvas_sample_bilinear(canvas, cx + o * 0.5f, cy - o, &r2, &g2, &b2);
+                        wmap_canvas_sample_bilinear(canvas, cx - o * 0.5f, cy + o, &r3, &g3, &b3);
+                        r = (r0 + r1 + r2 + r3) * 0.25f;
+                        g = (g0 + g1 + g2 + g3) * 0.25f;
+                        b = (b0 + b1 + b2 + b3) * 0.25f;
+                    }
+                    row_ptr[vx] = tig_color_make(
+                        (unsigned int)SDL_clamp(r + 0.5f, 0.0f, 255.0f),
+                        (unsigned int)SDL_clamp(g + 0.5f, 0.0f, 255.0f),
+                        (unsigned int)SDL_clamp(b + 0.5f, 0.0f, 255.0f));
+                }
+            }
+        }
+    }
+    tig_video_buffer_unlock(wmap_view_buffer);
+
+    src_rect.x = clipped.x - bounds->x;
+    src_rect.y = clipped.y - bounds->y;
+    src_rect.width = clipped.width;
+    src_rect.height = clipped.height;
+
+    win_blit.type = TIG_WINDOW_BLIT_VIDEO_BUFFER_TO_WINDOW;
+    win_blit.vb_blit_flags = 0;
+    win_blit.src_video_buffer = wmap_view_buffer;
+    win_blit.src_rect = &src_rect;
+    win_blit.dst_window_handle = wmap_ui_window;
+    win_blit.dst_rect = &clipped;
+    tig_window_blit(&win_blit);
+}
+
+// Called every frame while the map is open: glides smooth zoom toward its
+// target anchored under the cursor and finishes any pending tile baking.
+static void wmap_map_tick(void)
+{
+    WmapInfo* wmap_info;
+    WmapZoomState* zs;
+    Uint64 now_ns = SDL_GetTicksNS();
+    float dt = wmap_zoom_last_ns != 0
+        ? (float)(now_ns - wmap_zoom_last_ns) * 1e-9f
+        : 0.016f;
+    wmap_zoom_last_ns = now_ns;
+    if (dt > 0.1f) {
+        dt = 0.1f;
+    }
+
+    if (wmap_ui_mode != WMAP_UI_MODE_TOWN && wmap_ui_mode != WMAP_UI_MODE_WORLD) {
+        return;
+    }
+
+    wmap_info = &(wmap_ui_mode_info[wmap_ui_mode]);
+    zs = wmap_zstate_of(wmap_info);
+    if (zs == NULL || wmap_info->refresh_rect == NULL) {
+        return;
+    }
+
+    if (SDL_fabsf(zs->zoom_target - zs->zoom) > 0.001f) {
+        float alpha = 1.0f - SDL_expf(-18.0f * dt);
+        float next_z = zs->zoom + (zs->zoom_target - zs->zoom) * alpha;
+        float ax = zs->has_anchor ? (float)zs->anchor_x : (float)wmap_info->rect.width * 0.5f;
+        float ay = zs->has_anchor ? (float)zs->anchor_y : (float)wmap_info->rect.height * 0.5f;
+        if (SDL_fabsf(zs->zoom_target - next_z) <= 0.002f) {
+            next_z = zs->zoom_target;
+        }
+        wmap_zoom_apply_value(wmap_info, next_z, ax, ay);
+        return;
+    }
+
+    if (zs->pending_bake && zs->zoom > 1.001f) {
+        zs->pending_bake = false;
+        wmap_info->refresh_rect(&(wmap_info->rect));
     }
 }
 
@@ -5412,8 +5870,8 @@ static void wmap_town_draw_labels(TigRect* bounds, TigRect* dirty_rect)
             continue;
         }
 
-        view_x = bounds->x + wmap_view_delta(wmap_info, map_x, wmap_info->field_34);
-        view_y = bounds->y + wmap_view_delta(wmap_info, map_y, wmap_info->field_38);
+        view_x = bounds->x + wmap_view_delta(wmap_info, map_x, wmap_offset_x_of(wmap_info));
+        view_y = bounds->y + wmap_view_delta(wmap_info, map_y, wmap_offset_y_of(wmap_info));
 
         // Dot.
         dot.x = view_x - 2;
@@ -5501,12 +5959,13 @@ void wmap_town_refresh_rect(TigRect* rect)
     dirty_rect.y = rect->y;
     dirty_rect.width = rect->width;
     dirty_rect.height = rect->height;
-    tig_window_fill(wmap_ui_window, &dirty_rect, tig_color_make(0, 0, 0));
 
-    // REMASTER: Zoomed out town map.
-    if (wmap_town_zoom > 1) {
-        wmap_town_refresh_zoomed(&bounds, &dirty_rect, &vb_blit_info);
+    // REMASTER: Zoomed out town map rendered atomically from the persistent
+    // baked canvas (no pre-wipe to black, no tile seams).
+    if (wmap_zoom_of(&(wmap_ui_mode_info[WMAP_UI_MODE_TOWN])) > 1.001f) {
+        wmap_canvas_render(&(wmap_ui_mode_info[WMAP_UI_MODE_TOWN]), true, &bounds, &dirty_rect);
     } else {
+    tig_window_fill(wmap_ui_window, &dirty_rect, tig_color_make(0, 0, 0));
 
     min_x = offset_x / wmap_ui_mode_info[WMAP_UI_MODE_TOWN].tile_width;
     if (min_x < 0) {
@@ -5581,8 +6040,8 @@ void wmap_town_refresh_rect(TigRect* rect)
         offset_x = wmap_ui_mode_info[WMAP_UI_MODE_TOWN].notes[note].coords.x;
         offset_y = wmap_ui_mode_info[WMAP_UI_MODE_TOWN].notes[note].coords.y;
 
-        offset_x = wmap_view_delta(&(wmap_ui_mode_info[WMAP_UI_MODE_TOWN]), offset_x, wmap_ui_mode_info[WMAP_UI_MODE_TOWN].field_34) - wmap_note_type_info[WMAP_NOTE_TYPE_QUEST].width / 2; // REMASTER: zoom
-        offset_y = wmap_view_delta(&(wmap_ui_mode_info[WMAP_UI_MODE_TOWN]), offset_y, wmap_ui_mode_info[WMAP_UI_MODE_TOWN].field_38) - wmap_note_type_info[WMAP_NOTE_TYPE_QUEST].height / 2; // REMASTER: zoom
+        offset_x = wmap_view_delta(&(wmap_ui_mode_info[WMAP_UI_MODE_TOWN]), offset_x, wmap_offset_x_of(&(wmap_ui_mode_info[WMAP_UI_MODE_TOWN]))) - wmap_note_type_info[WMAP_NOTE_TYPE_QUEST].width / 2; // REMASTER: zoom
+        offset_y = wmap_view_delta(&(wmap_ui_mode_info[WMAP_UI_MODE_TOWN]), offset_y, wmap_offset_y_of(&(wmap_ui_mode_info[WMAP_UI_MODE_TOWN]))) - wmap_note_type_info[WMAP_NOTE_TYPE_QUEST].height / 2; // REMASTER: zoom
 
         vb_dst_rect.x = bounds.x + offset_x;
         vb_dst_rect.y = bounds.y + offset_y;
@@ -5605,8 +6064,8 @@ void wmap_town_refresh_rect(TigRect* rect)
 
     wmap_town_draw_labels(&bounds, &dirty_rect); // REMASTER
     sub_566A80(&(wmap_ui_mode_info[WMAP_UI_MODE_TOWN]), &bounds, &dirty_rect);
-    offset_x = wmap_view_delta(&(wmap_ui_mode_info[WMAP_UI_MODE_TOWN]), wmap_ui_mode_info[WMAP_UI_MODE_TOWN].field_3C.x, wmap_ui_mode_info[WMAP_UI_MODE_TOWN].field_34) - wmap_note_type_info[WMAP_NOTE_TYPE_CROSS].width / 2; // REMASTER: zoom
-    offset_y = wmap_view_delta(&(wmap_ui_mode_info[WMAP_UI_MODE_TOWN]), wmap_ui_mode_info[WMAP_UI_MODE_TOWN].field_3C.y, wmap_ui_mode_info[WMAP_UI_MODE_TOWN].field_38) - wmap_note_type_info[WMAP_NOTE_TYPE_CROSS].height / 2; // REMASTER: zoom
+    offset_x = wmap_view_delta(&(wmap_ui_mode_info[WMAP_UI_MODE_TOWN]), wmap_ui_mode_info[WMAP_UI_MODE_TOWN].field_3C.x, wmap_offset_x_of(&(wmap_ui_mode_info[WMAP_UI_MODE_TOWN]))) - wmap_note_type_info[WMAP_NOTE_TYPE_CROSS].width / 2; // REMASTER: zoom
+    offset_y = wmap_view_delta(&(wmap_ui_mode_info[WMAP_UI_MODE_TOWN]), wmap_ui_mode_info[WMAP_UI_MODE_TOWN].field_3C.y, wmap_offset_y_of(&(wmap_ui_mode_info[WMAP_UI_MODE_TOWN]))) - wmap_note_type_info[WMAP_NOTE_TYPE_CROSS].height / 2; // REMASTER: zoom
 
     vb_dst_rect.x = bounds.x + offset_x;
     vb_dst_rect.y = bounds.y + offset_y;
@@ -5631,8 +6090,8 @@ void wmap_town_refresh_rect(TigRect* rect)
     while (node != NULL) {
         loc = obj_field_int64_get(node->obj, OBJ_F_LOCATION);
         townmap_loc_to_coords(&wmap_ui_tmi, loc, &offset_x, &offset_y);
-        offset_x = wmap_view_delta(&(wmap_ui_mode_info[WMAP_UI_MODE_TOWN]), offset_x, wmap_ui_mode_info[WMAP_UI_MODE_TOWN].field_34) - wmap_note_type_info[WMAP_NOTE_TYPE_CROSS].width / 2; // REMASTER: zoom
-        offset_y = wmap_view_delta(&(wmap_ui_mode_info[WMAP_UI_MODE_TOWN]), offset_y, wmap_ui_mode_info[WMAP_UI_MODE_TOWN].field_38) - wmap_note_type_info[WMAP_NOTE_TYPE_CROSS].height / 2; // REMASTER: zoom
+        offset_x = wmap_view_delta(&(wmap_ui_mode_info[WMAP_UI_MODE_TOWN]), offset_x, wmap_offset_x_of(&(wmap_ui_mode_info[WMAP_UI_MODE_TOWN]))) - wmap_note_type_info[WMAP_NOTE_TYPE_CROSS].width / 2; // REMASTER: zoom
+        offset_y = wmap_view_delta(&(wmap_ui_mode_info[WMAP_UI_MODE_TOWN]), offset_y, wmap_offset_y_of(&(wmap_ui_mode_info[WMAP_UI_MODE_TOWN]))) - wmap_note_type_info[WMAP_NOTE_TYPE_CROSS].height / 2; // REMASTER: zoom
 
         vb_dst_rect.x = bounds.x + offset_x;
         vb_dst_rect.y = bounds.y + offset_y;
@@ -5663,8 +6122,8 @@ void wmap_town_refresh_rect(TigRect* rect)
             if (!player_is_local_pc_obj(node->obj)) {
                 loc = obj_field_int64_get(node->obj, OBJ_F_LOCATION);
                 townmap_loc_to_coords(&wmap_ui_tmi, loc, &offset_x, &offset_y);
-                offset_x = wmap_view_delta(&(wmap_ui_mode_info[WMAP_UI_MODE_TOWN]), offset_x, wmap_ui_mode_info[WMAP_UI_MODE_TOWN].field_34) - wmap_note_type_info[WMAP_NOTE_TYPE_CROSS].width / 2; // REMASTER: zoom
-                offset_y = wmap_view_delta(&(wmap_ui_mode_info[WMAP_UI_MODE_TOWN]), offset_y, wmap_ui_mode_info[WMAP_UI_MODE_TOWN].field_38) - wmap_note_type_info[WMAP_NOTE_TYPE_CROSS].height / 2; // REMASTER: zoom
+                offset_x = wmap_view_delta(&(wmap_ui_mode_info[WMAP_UI_MODE_TOWN]), offset_x, wmap_offset_x_of(&(wmap_ui_mode_info[WMAP_UI_MODE_TOWN]))) - wmap_note_type_info[WMAP_NOTE_TYPE_CROSS].width / 2; // REMASTER: zoom
+                offset_y = wmap_view_delta(&(wmap_ui_mode_info[WMAP_UI_MODE_TOWN]), offset_y, wmap_offset_y_of(&(wmap_ui_mode_info[WMAP_UI_MODE_TOWN]))) - wmap_note_type_info[WMAP_NOTE_TYPE_CROSS].height / 2; // REMASTER: zoom
 
                 vb_dst_rect.x = bounds.x + offset_x;
                 vb_dst_rect.y = bounds.y + offset_y;
@@ -5733,8 +6192,8 @@ void sub_566A80(WmapInfo* a1, TigRect* a2, TigRect* a3)
     line_style_info.style = TIG_LINE_STYLE_DASHED;
     tig_draw_set_line_style(&line_style_info);
 
-    x1 = a2->x + wmap_view_delta(a1, a1->field_3C.x, a1->field_34); // REMASTER: zoom
-    y1 = a2->y + wmap_view_delta(a1, a1->field_3C.y, a1->field_38);
+    x1 = a2->x + wmap_view_delta(a1, a1->field_3C.x, wmap_offset_x_of(a1)); // REMASTER: zoom
+    y1 = a2->y + wmap_view_delta(a1, a1->field_3C.y, wmap_offset_y_of(a1));
 
     src_rect.x = 0;
     src_rect.y = 0;
@@ -5747,8 +6206,8 @@ void sub_566A80(WmapInfo* a1, TigRect* a2, TigRect* a3)
     art_blit_info.dst_video_buffer = dword_64E7F4;
 
     for (index = 0; index < wmap_ui_routes[route_type].length; index++) {
-        x2 = a2->x + wmap_view_delta(a1, wmap_ui_routes[route_type].waypoints[index].coords.x, a1->field_34); // REMASTER: zoom
-        y2 = a2->y + wmap_view_delta(a1, wmap_ui_routes[route_type].waypoints[index].coords.y, a1->field_38);
+        x2 = a2->x + wmap_view_delta(a1, wmap_ui_routes[route_type].waypoints[index].coords.x, wmap_offset_x_of(a1)); // REMASTER: zoom
+        y2 = a2->y + wmap_view_delta(a1, wmap_ui_routes[route_type].waypoints[index].coords.y, wmap_offset_y_of(a1));
 
         line.x1 = x1;
         line.y1 = y1;
@@ -5801,8 +6260,8 @@ void sub_566D10(int type, WmapCoords* coords, TigRect* a3, TigRect* a4, WmapInfo
     TigRect src_rect;
     TigRect dst_rect;
 
-    dx = wmap_view_delta(wmap_info, coords->x, wmap_info->field_34) - wmap_note_type_info[type].width / 2; // REMASTER: zoom
-    dy = wmap_view_delta(wmap_info, coords->y, wmap_info->field_38) - wmap_note_type_info[type].height / 2;
+    dx = wmap_view_delta(wmap_info, coords->x, wmap_offset_x_of(wmap_info)) - wmap_note_type_info[type].width / 2; // REMASTER: zoom
+    dy = wmap_view_delta(wmap_info, coords->y, wmap_offset_y_of(wmap_info)) - wmap_note_type_info[type].height / 2;
 
     src_rect.x = a3->x + dx;
     src_rect.y = a3->y + dy;

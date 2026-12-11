@@ -89,6 +89,11 @@ source (32-bit).
 - Larger dialogue text: the dialogue options and the speech above characters are drawn
   `TextScale` times larger (`remaster.ini`, default 1.5, 1 = original), sharply from the
   game's own fonts. Clicking and highlighting the options follow the larger box.
+- Smooth camera zoom in/out (`CameraZoom = on|off` in `remaster.ini`, default `on`;
+  `-camerazoom:on|off` and `-zoom:<0.65..2.0>` CLI overrides): scrolling the mouse wheel over
+  the isometric world viewport smoothly zooms in (up to 2x) and out (down to ~0.67x, i.e. 1.5x
+  wider world view with zero black borders) with exponential damping in a single GPU pass and
+  exact mouse picking at every zoom level. Crossing near 1.0x soft-snaps back to native framing.
 - Developer switch `-autoshot:<seconds>` saves the final picture to `autoshot.bmp`.
 - Item tooltip: resting the cursor on an item in the inventory, loot or barter screen shows
   everything it does, computed live from the item (so unique, random and enchanted items are
@@ -163,15 +168,22 @@ source (32-bit).
   dealer, trader, gypsy, black market; innkeepers and healers by name) are labelled on that
   town's map, only on its explored parts. They are remembered in `townmarks.ini` next to the
   game (not in saves; safe to delete). Options > "Town Map Labels" turns them off.
-- Town map zoom: the mouse wheel over the town map zooms out (down) up to 4x and back in
-  (up), keeping the same spot in the middle. Tiles are reduced by averaging and cached;
-  notes, the party, routes and clicks work at every zoom. A town route leg that is too long
-  for one path search (any click on a zoomed out map) gets waypoints added on the way, up to 20.
-  Each added waypoint must bring the route at least 3 tiles closer. A click on a spot that
-  cannot be reached (a wall, a house) ends the route at the nearest reachable point; a route
-  that cannot be found leaves no stray waypoints behind.
-  The route is walked one waypoint at a time (also with Always Run); another order or combat
-  ends it.
+- Smooth town & world map zoom and drag-panning (`wmap_ui.c`):
+  - Scrolling the mouse wheel over the town map or world map zooms smoothly and continuously
+    under the cursor, from native 1.0x all the way out to fit the entire map (e.g. full Tarant
+    or full continent), with exponential damping.
+  - Tiles are baked once into a persistent RGBA canvas with clamped bilinear fog-of-war shading
+    and resampled atomically (bilinear + 4-tap supersampling when zoomed far out), eliminating
+    black lines, tile seams, and frame-by-frame wipes.
+  - Dragging with the left mouse button (4+ px) or middle mouse button pans both the town map
+    and the world map smoothly, while normal short clicks still place/edit waypoints, notes, and
+    teleport destinations as before.
+  - A town route leg that is too long for one path search (any click on a zoomed out map) gets
+    waypoints added on the way, up to 20. Each added waypoint must bring the route at least 3
+    tiles closer. A click on a spot that cannot be reached (a wall, a house) ends the route at
+    the nearest reachable point; a route that cannot be found leaves no stray waypoints behind.
+    The route is walked one waypoint at a time (also with Always Run); another order or combat
+    ends it.
 - Interface theme: Options > Video > Interface: Light (original) or Dark. Dark recolors the
   interface art as it is loaded (`art.c` `tig_art_interface_dark_set`): the browns of wood,
   leather and parchment become dark greys; bright brass, the health and fatigue bars, icons and

@@ -28,9 +28,13 @@ typedef struct RemasterConfig {
 
     // How many times larger the dialogue options are drawn (1 = original).
     float text_scale;
+
+    // REMASTER: Smooth mouse-wheel camera zoom over the isometric world.
+    bool camera_zoom;
 } RemasterConfig;
 
 void remaster_config_load(void);
 const RemasterConfig* remaster_config_get(void);
+RemasterConfig* remaster_config_get_mut(void);
 
 #endif /* GAME_REMASTER_CONFIG_H_ */

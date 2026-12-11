@@ -123,6 +123,15 @@ void tig_video_world_suppress(bool suppress);
 void tig_video_world_invalidate(const TigRect* rect); // REMASTER: changed part of the world buffer
 void tig_video_capture_request(const char* path);
 
+// REMASTER: Smooth isometric world camera zoom (zoom out < 1.0 .. 1.0 .. zoom in 2.0).
+void tig_video_world_zoom_set_target(float zoom);
+void tig_video_world_zoom_step(int wheel_dy);
+void tig_video_world_zoom_reset(void);
+float tig_video_world_zoom_get(void);
+float tig_video_world_zoom_get_target(void);
+float tig_video_world_zoom_min_get(void);
+void tig_video_world_view_rect_get(float* x_ptr, float* y_ptr, float* w_ptr, float* h_ptr);
+
 // REMASTER: HD interface layer.
 int tig_video_ui_hd_scale_get(void);
 int tig_video_buffer_copy_scaled(TigVideoBuffer* src, const TigRect* src_rect, TigVideoBuffer* dst, const TigRect* dst_rect);

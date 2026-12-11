@@ -25,6 +25,7 @@ void remaster_config_load(void)
     remaster_config.ui_hd = false;
     remaster_config.sharpen = 0.6f;
     remaster_config.text_scale = 1.5f;
+    remaster_config.camera_zoom = true; // REMASTER: smooth camera zoom in/out
 
     stream = fopen(REMASTER_CONFIG_PATH, "rt");
     if (stream == NULL) {
@@ -40,6 +41,11 @@ void remaster_config_load(void)
 }
 
 const RemasterConfig* remaster_config_get(void)
+{
+    return &remaster_config;
+}
+
+RemasterConfig* remaster_config_get_mut(void)
 {
     return &remaster_config;
 }
@@ -66,6 +72,15 @@ void remaster_config_parse_line(char* line)
     *sep = '\0';
     key = remaster_config_trim(line);
     value = remaster_config_trim(sep + 1);
+
+    if (SDL_strcasecmp(key, "CameraZoom") == 0) {
+        if (SDL_strcasecmp(value, "on") == 0 || SDL_strcmp(value, "1") == 0) {
+            remaster_config.camera_zoom = true;
+        } else if (SDL_strcasecmp(value, "off") == 0 || SDL_strcmp(value, "0") == 0) {
+            remaster_config.camera_zoom = false;
+        }
+        return;
+    }
 
     if (SDL_strcasecmp(key, "UiHD") == 0) {
         if (SDL_strcasecmp(value, "on") == 0 || SDL_strcmp(value, "1") == 0) {
@@ -169,7 +184,10 @@ void remaster_config_write_default(void)
           "\n"
           "; TextScale: how many times larger the dialogue options are drawn\n"
           "; (1 = original size, up to 3). Default 1.5.\n"
-          "TextScale = 1.5\n",
+          "TextScale = 1.5\n"
+          "\n"
+          "; CameraZoom: smooth mouse-wheel camera zoom in/out over the world.\n"
+          "CameraZoom = on\n",
         stream);
 
     fclose(stream);

@@ -61,6 +61,13 @@ typedef struct TigVideoState {
     SDL_GPUShader* upscale_shader;
     SDL_GPURenderState* upscale_world_state;
     SDL_GPURenderState* upscale_ui_state;
+
+    // REMASTER: Smooth isometric camera zoom (min_zoom .. 1.0 .. 2.0).
+    int world_base_width;
+    int world_base_height;
+    float world_zoom;
+    float world_zoom_target;
+    Uint64 world_zoom_last_ns;
 } TigVideoState;
 
 typedef struct TigFadeState {
@@ -388,18 +395,47 @@ int tig_video_fill(const TigRect* rect, tig_color_t color)
 // 0x51F8F0
 int tig_video_flip(void)
 {
+    // REMASTER: Smoothly damp isometric camera zoom toward target each frame.
+    if (tig_video_state.layered) {
+        float min_z = tig_video_world_zoom_min_get();
+        Uint64 now_ns = SDL_GetTicksNS();
+        float dt = tig_video_state.world_zoom_last_ns != 0
+            ? (float)(now_ns - tig_video_state.world_zoom_last_ns) * 1e-9f
+            : 0.016f;
+        tig_video_state.world_zoom_last_ns = now_ns;
+        if (dt > 0.1f) {
+            dt = 0.1f;
+        }
+        if (tig_video_state.world_zoom < min_z) {
+            tig_video_state.world_zoom = min_z;
+        }
+        if (tig_video_state.world_zoom_target < min_z) {
+            tig_video_state.world_zoom_target = min_z;
+        }
+        if (SDL_fabsf(tig_video_state.world_zoom_target - tig_video_state.world_zoom) > 0.0005f) {
+            float alpha = 1.0f - SDL_expf(-14.0f * dt);
+            tig_video_state.world_zoom += (tig_video_state.world_zoom_target - tig_video_state.world_zoom) * alpha;
+            if (SDL_fabsf(tig_video_state.world_zoom_target - tig_video_state.world_zoom) <= 0.0005f) {
+                tig_video_state.world_zoom = tig_video_state.world_zoom_target;
+            }
+        }
+    }
+
     // REMASTER: Upload only what changed since the last flip.
     tig_video_dirty_upload(&tig_video_ui_dirty, tig_video_state.texture, tig_video_state.surface);
 
     SDL_RenderClear(tig_video_state.renderer);
 
     // REMASTER: Draw the world layer first, stretched to the whole screen
-    // from its own resolution, then the interface layer on top of it.
+    // from its own resolution (with optional smooth zoom in/out), then the
+    // interface layer on top of it.
     if (tig_video_state.layered
         && tig_video_state.world_buffer != NULL
         && tig_video_state.world_visible
         && tig_video_state.world_suppressed == 0) {
         SDL_FRect dst;
+        SDL_FRect src_zoom;
+        const SDL_FRect* src_ptr = NULL;
         static int frames_since_full;
 
         // REMASTER: Upload only what changed, and all of it now and then.
@@ -413,6 +449,12 @@ int tig_video_flip(void)
             tig_video_state.world_texture,
             tig_video_state.world_buffer->surface);
 
+        tig_video_world_view_rect_get(&src_zoom.x, &src_zoom.y, &src_zoom.w, &src_zoom.h);
+        if (SDL_fabsf(src_zoom.w - (float)tig_video_state.world_width) > 0.25f
+            || SDL_fabsf(src_zoom.h - (float)tig_video_state.world_height) > 0.25f) {
+            src_ptr = &src_zoom;
+        }
+
         dst.x = 0.0f;
         dst.y = 0.0f;
         dst.w = (float)tig_video_state.ui_width;
@@ -420,7 +462,7 @@ int tig_video_flip(void)
         if (tig_video_state.upscale_world_state != NULL) {
             SDL_SetGPURenderState(tig_video_state.renderer, tig_video_state.upscale_world_state);
         }
-        SDL_RenderTexture(tig_video_state.renderer, tig_video_state.world_texture, NULL, &dst);
+        SDL_RenderTexture(tig_video_state.renderer, tig_video_state.world_texture, src_ptr, &dst);
     }
 
     // REMASTER: Each layer is stretched with its own "smooth" shader state.
@@ -1444,8 +1486,15 @@ bool tig_video_window_create(TigInitInfo* init_info)
     // REMASTER: HD interface layer (see `TigInitInfo::ui_hd`).
     tig_video_state.ui_hd_scale = layered && init_info->ui_hd ? 2 : 1;
 
-    int base_width = layered ? init_info->world_width : init_info->width;
-    int base_height = layered ? init_info->world_height : init_info->height;
+    // REMASTER: Keep the window sized to the base world view (before any
+    // zoom-out buffer headroom), so enabling zoom-out does not enlarge the
+    // windowed-mode window.
+    int base_width = layered
+        ? (init_info->world_base_width > 0 ? init_info->world_base_width : init_info->world_width)
+        : init_info->width;
+    int base_height = layered
+        ? (init_info->world_base_height > 0 ? init_info->world_base_height : init_info->height)
+        : init_info->height;
 
     int window_width = (int)(base_width * scale);
     int window_height = (int)(base_height * scale);
@@ -1627,6 +1676,11 @@ bool tig_video_window_create(TigInitInfo* init_info)
         tig_video_state.ui_height = init_info->height;
         tig_video_state.world_width = init_info->world_width;
         tig_video_state.world_height = init_info->world_height;
+        tig_video_state.world_base_width = init_info->world_base_width > 0 ? init_info->world_base_width : init_info->world_width;
+        tig_video_state.world_base_height = init_info->world_base_height > 0 ? init_info->world_base_height : init_info->world_height;
+        tig_video_state.world_zoom = 1.0f;
+        tig_video_state.world_zoom_target = 1.0f;
+        tig_video_state.world_zoom_last_ns = 0;
         tig_video_state.world_texture = world_texture;
         tig_video_state.world_buffer = NULL;
         tig_video_state.world_visible = false;
@@ -1695,6 +1749,8 @@ void tig_video_window_destroy(void)
     }
     tig_video_state.layered = false;
     tig_video_state.world_buffer = NULL;
+    tig_video_state.world_zoom = 1.0f;
+    tig_video_state.world_zoom_target = 1.0f;
 
     if (tig_video_state.renderer != NULL) {
         SDL_DestroyRenderer(tig_video_state.renderer);
@@ -2114,4 +2170,92 @@ int tig_video_buffer_data_to_bmp(SDL_Surface* surface, TigRect* rect, const char
     }
 
     return rc;
+}
+
+// REMASTER: Smooth isometric world camera zoom (zoom out < 1.0 .. 1.0 .. zoom in 2.0).
+
+float tig_video_world_zoom_min_get(void)
+{
+    float min_w;
+    float min_h;
+
+    if (!tig_video_state.layered
+        || tig_video_state.world_width <= 0
+        || tig_video_state.world_height <= 0
+        || tig_video_state.world_base_width <= 0
+        || tig_video_state.world_base_height <= 0) {
+        return 1.0f;
+    }
+
+    min_w = (float)tig_video_state.world_base_width / (float)tig_video_state.world_width;
+    min_h = (float)tig_video_state.world_base_height / (float)tig_video_state.world_height;
+    return min_w > min_h ? min_w : min_h;
+}
+
+void tig_video_world_zoom_set_target(float zoom)
+{
+    float min_z = tig_video_world_zoom_min_get();
+    tig_video_state.world_zoom_target = SDL_clamp(zoom, min_z, 2.0f);
+}
+
+void tig_video_world_zoom_step(int wheel_dy)
+{
+    float min_z = tig_video_world_zoom_min_get();
+    float prev = tig_video_state.world_zoom_target > 0.0f ? tig_video_state.world_zoom_target : 1.0f;
+    float target = prev;
+
+    if (wheel_dy > 0) {
+        target *= 1.12f;
+    } else if (wheel_dy < 0) {
+        target /= 1.12f;
+    }
+
+    // Soft snap to exact 1.0x when crossing near default zoom so returning to
+    // native framing is effortless.
+    if ((prev < 1.0f && target > 0.95f && target < 1.06f)
+        || (prev > 1.0f && target > 0.94f && target < 1.05f)) {
+        target = 1.0f;
+    }
+
+    tig_video_state.world_zoom_target = SDL_clamp(target, min_z, 2.0f);
+}
+
+void tig_video_world_zoom_reset(void)
+{
+    tig_video_state.world_zoom_target = 1.0f;
+}
+
+float tig_video_world_zoom_get(void)
+{
+    float min_z = tig_video_world_zoom_min_get();
+    return tig_video_state.world_zoom >= min_z ? tig_video_state.world_zoom : 1.0f;
+}
+
+float tig_video_world_zoom_get_target(void)
+{
+    float min_z = tig_video_world_zoom_min_get();
+    return tig_video_state.world_zoom_target >= min_z ? tig_video_state.world_zoom_target : 1.0f;
+}
+
+void tig_video_world_view_rect_get(float* x_ptr, float* y_ptr, float* w_ptr, float* h_ptr)
+{
+    float tw = (float)tig_video_state.world_width;
+    float th = (float)tig_video_state.world_height;
+    float bw = (float)(tig_video_state.world_base_width > 0 ? tig_video_state.world_base_width : tig_video_state.world_width);
+    float bh = (float)(tig_video_state.world_base_height > 0 ? tig_video_state.world_base_height : tig_video_state.world_height);
+    float zoom = tig_video_world_zoom_get();
+    float sw = bw / zoom;
+    float sh = bh / zoom;
+
+    if (sw > tw) {
+        sw = tw;
+    }
+    if (sh > th) {
+        sh = th;
+    }
+
+    *w_ptr = sw;
+    *h_ptr = sh;
+    *x_ptr = (tw - sw) * 0.5f;
+    *y_ptr = (th - sh) * 0.5f;
 }

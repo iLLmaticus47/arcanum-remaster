@@ -326,12 +326,56 @@ int main(int argc, char** argv)
         } else if (strstr(lpCmdLine, "-uihd:off") != NULL) {
             init_info.ui_hd = false;
         }
+        // REMASTER: Smooth camera zoom in/out (`CameraZoom = on|off`, `-camerazoom:on|off`).
+        {
+            RemasterConfig* mcfg = remaster_config_get_mut();
+            if (strstr(lpCmdLine, "-camerazoom:on") != NULL) {
+                mcfg->camera_zoom = true;
+            } else if (strstr(lpCmdLine, "-camerazoom:off") != NULL) {
+                mcfg->camera_zoom = false;
+            }
+        }
+
         if (ui_scale != REMASTER_UI_SCALE_OFF) {
-            init_info.world_width = init_info.width;
-            init_info.world_height = init_info.height;
+            int base_w = init_info.width;
+            int base_h = init_info.height;
+            init_info.world_base_width = base_w;
+            init_info.world_base_height = base_h;
+
+            // REMASTER: Give the world buffer 1.5x zoom-out headroom (capped at
+            // 2560x1440) when camera zoom is enabled so zooming out reveals more
+            // of the isometric world smoothly without black borders.
+            if (remaster_config->camera_zoom) {
+                float out_scale = 1.5f;
+                if ((float)base_w * out_scale > 2560.0f) {
+                    out_scale = 2560.0f / (float)base_w;
+                }
+                if ((float)base_h * out_scale > 1440.0f) {
+                    float h_scale = 1440.0f / (float)base_h;
+                    if (h_scale < out_scale) {
+                        out_scale = h_scale;
+                    }
+                }
+                if (out_scale < 1.0f) {
+                    out_scale = 1.0f;
+                }
+                init_info.world_width = ((int)((float)base_w * out_scale + 0.5f)) & ~1;
+                init_info.world_height = ((int)((float)base_h * out_scale + 0.5f)) & ~1;
+                if (init_info.world_width < base_w) {
+                    init_info.world_width = base_w;
+                }
+                if (init_info.world_height < base_h) {
+                    init_info.world_height = base_h;
+                }
+            } else {
+                init_info.world_width = base_w;
+                init_info.world_height = base_h;
+            }
         } else {
             init_info.world_width = 0;
             init_info.world_height = 0;
+            init_info.world_base_width = 0;
+            init_info.world_base_height = 0;
         }
     }
 
@@ -341,6 +385,17 @@ int main(int argc, char** argv)
 
     if (tig_init(&init_info) != TIG_OK) {
         return EXIT_SUCCESS; // FIXME: Should be `EXIT_FAILURE`.
+    }
+
+    // REMASTER: Optional `-zoom:<0.65..2.0>` developer/CLI initial zoom switch.
+    {
+        const char* zarg = strstr(lpCmdLine, "-zoom:");
+        if (zarg != NULL) {
+            float z = (float)atof(zarg + 6);
+            if (z >= 0.5f && z <= 2.5f) {
+                tig_video_world_zoom_set_target(z);
+            }
+        }
     }
 
     screenshotter.key = SDL_SCANCODE_F12;

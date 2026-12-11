@@ -130,8 +130,13 @@ typedef struct TigInitInfo {
     // windows flagged `TIG_WINDOW_WORLD` (the game world) are drawn at
     // `world_width` x `world_height`. Both layers are stretched to the screen
     // separately, so the interface can be magnified more than the world.
+    // `world_base_width` x `world_base_height` is the 1.0x default view inside
+    // the world buffer (when smaller than `world_width` x `world_height`, the
+    // extra margin enables smooth camera zoom-out below 1.0x).
     int world_width;
     int world_height;
+    int world_base_width;
+    int world_base_height;
 
     // REMASTER: When positive (and `world_width` is set), the interface space
     // is computed from the actual output size so the interface appears

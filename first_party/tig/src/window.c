@@ -406,8 +406,17 @@ void tig_window_screen_size(int* width_ptr, int* height_ptr)
 void tig_window_screen_to_world(int* x_ptr, int* y_ptr)
 {
     if (tig_window_world_width > 0) {
-        *x_ptr = (int)((int64_t)*x_ptr * tig_window_world_width / tig_window_screen_rect.width);
-        *y_ptr = (int)((int64_t)*y_ptr * tig_window_world_height / tig_window_screen_rect.height);
+        // REMASTER: Exact inverse of the zoomed world view rect (supports both zoom-in and zoom-out).
+        float sx;
+        float sy;
+        float sw;
+        float sh;
+        float nx = (float)*x_ptr / (float)tig_window_screen_rect.width;
+        float ny = (float)*y_ptr / (float)tig_window_screen_rect.height;
+
+        tig_video_world_view_rect_get(&sx, &sy, &sw, &sh);
+        *x_ptr = (int)(sx + nx * sw);
+        *y_ptr = (int)(sy + ny * sh);
     }
 }
 
