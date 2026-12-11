@@ -94,6 +94,9 @@ source (32-bit).
   the isometric world viewport smoothly zooms in (up to 2x) and out (down to ~0.67x, i.e. 1.5x
   wider world view with zero black borders) with exponential damping in a single GPU pass and
   exact mouse picking at every zoom level. Crossing near 1.0x soft-snaps back to native framing.
+  Dialogue options (`tc.c`) and overhead speech bubbles (`tb.c`) render on crisp interface-layer
+  overlay windows so text stays sharp, properly clamped on screen, and clickable at every zoom
+  level.
 - Developer switch `-autoshot:<seconds>` saves the final picture to `autoshot.bmp`.
 - Item tooltip: resting the cursor on an item in the inventory, loot or barter screen shows
   everything it does, computed live from the item (so unique, random and enchanted items are
@@ -172,9 +175,10 @@ source (32-bit).
   - Scrolling the mouse wheel over the town map or world map zooms smoothly and continuously
     under the cursor, from native 1.0x all the way out to fit the entire map (e.g. full Tarant
     or full continent), with exponential damping.
-  - Tiles are baked once into a persistent RGBA canvas with clamped bilinear fog-of-war shading
-    and resampled atomically (bilinear + 4-tap supersampling when zoomed far out), eliminating
-    black lines, tile seams, and frame-by-frame wipes.
+  - Tiles are pre-baked in the background as soon as the map opens into a persistent 4-level
+    mipmapped RGBA canvas (with cached per-tile BMP checks in `townmap.c` and preserved
+    fully-explored tiles across map open/close) and resampled atomically with 16.16 fixed-point
+    SWAR bilinear filtering at 60 Hz, eliminating black lines, tile seams, and zoom stutter.
   - Dragging with the left mouse button (4+ px) or middle mouse button pans both the town map
     and the world map smoothly, while normal short clicks still place/edit waypoints, notes, and
     teleport destinations as before.

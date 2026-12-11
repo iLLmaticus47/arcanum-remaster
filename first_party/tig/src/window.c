@@ -420,6 +420,23 @@ void tig_window_screen_to_world(int* x_ptr, int* y_ptr)
     }
 }
 
+void tig_window_world_to_screen(int* x_ptr, int* y_ptr)
+{
+    if (tig_window_world_width > 0) {
+        // REMASTER: Exact inverse of `tig_window_screen_to_world`.
+        float sx;
+        float sy;
+        float sw;
+        float sh;
+
+        tig_video_world_view_rect_get(&sx, &sy, &sw, &sh);
+        if (sw > 0.0f && sh > 0.0f) {
+            *x_ptr = (int)SDL_floorf(((float)*x_ptr - sx) / sw * (float)tig_window_screen_rect.width + 0.5f);
+            *y_ptr = (int)SDL_floorf(((float)*y_ptr - sy) / sh * (float)tig_window_screen_rect.height + 0.5f);
+        }
+    }
+}
+
 // 0x51CAD0
 int tig_window_init(TigInitInfo* init_info)
 {
@@ -925,6 +942,12 @@ void sub_51D050(TigRect* src_rect, TigVideoBuffer* dst_video_buffer, int dx, int
             vb_blit_info.dst_rect = &blt_dst_rect;
             tig_video_buffer_blit(&vb_blit_info);
         } else {
+            // REMASTER: Optional subtle translucent dark plate behind
+            // interface-layer dialogue overlays over the world layer.
+            if ((wins[v38]->flags & TIG_WINDOW_TRANSLUCENT_BG) != 0
+                && tig_window_world_width > 0) {
+                tig_video_fill(&(rects[v38]), 0x88000000u);
+            }
             tig_window_hd_present(wins[v38], wins[v38]->video_buffer, &blt_src_rect, &blt_dst_rect);
         }
 
@@ -1764,6 +1787,7 @@ int tig_window_get_at_position(int x, int y, tig_window_handle_t* window_handle_
         }
 
         if ((win->flags & TIG_WINDOW_HIDDEN) == 0
+            && (win->flags & TIG_WINDOW_CLICK_THROUGH) == 0
             && wx >= win->frame.x
             && wy >= win->frame.y
             && wx <= win->frame.x + win->frame.width
@@ -2242,6 +2266,94 @@ int tig_window_move(tig_window_handle_t window_handle, int x, int y)
     for (index = 0; index < win->num_buttons; index++) {
         tig_button_offset(win->buttons[index], dx, dy);
     }
+
+    if ((win->flags & TIG_WINDOW_HIDDEN) == 0) {
+        tig_window_invalidate_rect(&(win->frame));
+    }
+
+    return TIG_OK;
+}
+
+// REMASTER: Places `window_handle` immediately above bottom/world windows so
+// crisp UI overlays (speech bubbles, dialogue options) stay below HUD bars,
+// inventory, maps, and menus.
+int tig_window_move_above_world(tig_window_handle_t window_handle)
+{
+    int insert_pos = 0;
+    int window_index;
+    TigWindow* win;
+
+    if (!pop_window_stack(window_handle)) {
+        return TIG_ERR_GENERIC;
+    }
+
+    while (insert_pos < tig_window_num_windows) {
+        int idx = tig_window_handle_to_index(tig_window_stack[insert_pos]);
+        if ((windows[idx].flags & TIG_WINDOW_ALWAYS_ON_BOTTOM) == 0) {
+            break;
+        }
+        insert_pos++;
+    }
+
+    if (insert_pos < tig_window_num_windows) {
+        memmove(&(tig_window_stack[insert_pos + 1]),
+            &(tig_window_stack[insert_pos]),
+            sizeof(tig_window_handle_t) * (tig_window_num_windows - insert_pos));
+    }
+    tig_window_stack[insert_pos] = window_handle;
+    tig_window_num_windows++;
+
+    window_index = tig_window_handle_to_index(window_handle);
+    win = &(windows[window_index]);
+    if ((win->flags & TIG_WINDOW_HIDDEN) == 0) {
+        tig_window_invalidate_rect(&(win->frame));
+    }
+
+    return TIG_OK;
+}
+
+// REMASTER: Moves and resizes a window's visible rect within its allocated
+// video buffer bounds.
+int tig_window_set_rect(tig_window_handle_t window_handle, int x, int y, int width, int height)
+{
+    int window_index;
+    TigWindow* win;
+    int max_w;
+    int max_h;
+
+    if (window_handle == TIG_WINDOW_HANDLE_INVALID || !tig_window_initialized) {
+        return TIG_ERR_INVALID_PARAM;
+    }
+
+    window_index = tig_window_handle_to_index(window_handle);
+    win = &(windows[window_index]);
+    max_w = width;
+    max_h = height;
+    if (win->video_buffer != NULL) {
+        TigVideoBufferData vb_data;
+        if (tig_video_buffer_data(win->video_buffer, &vb_data) == TIG_OK) {
+            max_w = vb_data.width;
+            max_h = vb_data.height;
+        }
+    }
+    width = SDL_clamp(width, 1, max_w);
+    height = SDL_clamp(height, 1, max_h);
+
+    if (win->frame.x == x && win->frame.y == y
+        && win->frame.width == width && win->frame.height == height) {
+        return TIG_OK;
+    }
+
+    if ((win->flags & TIG_WINDOW_HIDDEN) == 0) {
+        tig_window_invalidate_rect(&(win->frame));
+    }
+
+    win->frame.x = x;
+    win->frame.y = y;
+    win->frame.width = width;
+    win->frame.height = height;
+    win->bounds.width = width;
+    win->bounds.height = height;
 
     if ((win->flags & TIG_WINDOW_HIDDEN) == 0) {
         tig_window_invalidate_rect(&(win->frame));

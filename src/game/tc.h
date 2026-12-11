@@ -15,4 +15,9 @@ void tc_set_option(int index, const char* str);
 int tc_handle_message(TigMessage* msg);
 int tc_check_size(const char* str);
 
+// REMASTER: Keep dialogue options positioned inside the current zoomed view
+// rect and expose the active rect so speech bubbles avoid overlapping it.
+void tc_sync_zoom(void);
+bool tc_get_active_rect(TigRect* rect_out);
+
 #endif /* ARCANUM_GAME_TC_H_ */

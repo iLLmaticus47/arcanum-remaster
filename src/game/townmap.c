@@ -58,6 +58,12 @@ static bool townmap_kstate_modified;
  */
 static uint8_t* townmap_kstate;
 
+// REMASTER: Per-tile BMP existence cache (0 = unchecked, 1 = missing, 2 = exists)
+// so `townmap_tile_blit_info` does not query `.dat` archives up to 9 times per
+// explored tile.
+static uint8_t* townmap_bmp_exists_cache;
+static int townmap_bmp_exists_count;
+
 /**
  * The size of `townmap_kstate` in bytes.
  *
@@ -589,6 +595,11 @@ void townmap_kstate_reset(void)
         FREE(townmap_kstate);
         townmap_kstate = NULL;
     }
+    if (townmap_bmp_exists_cache != NULL) {
+        FREE(townmap_bmp_exists_cache);
+        townmap_bmp_exists_cache = NULL;
+    }
+    townmap_bmp_exists_count = 0;
     townmap_kstate_size = 0;
     townmap_kstate_modified = false;
     townmap_kstate_map = 0;
@@ -651,13 +662,28 @@ bool townmap_tile_known_get(int map, int index)
         return false;
     }
 
+    // REMASTER: Return cached BMP existence result to avoid repeated archive
+    // lookups across adjacent tile fog-of-war checks.
+    if (townmap_bmp_exists_cache != NULL && index >= 0 && index < townmap_bmp_exists_count) {
+        uint8_t cached = townmap_bmp_exists_cache[index];
+        if (cached != 0) {
+            return cached == 2;
+        }
+    }
+
     // Verify that the bitmap for this tile actually exist.
     name = townmap_name(map);
     snprintf(path, sizeof(path), "townmap\\%s\\%s%06d.bmp", name, name, index);
     if (!tig_file_exists(path, NULL)) {
+        if (townmap_bmp_exists_cache != NULL && index >= 0 && index < townmap_bmp_exists_count) {
+            townmap_bmp_exists_cache[index] = 1;
+        }
         return false;
     }
 
+    if (townmap_bmp_exists_cache != NULL && index >= 0 && index < townmap_bmp_exists_count) {
+        townmap_bmp_exists_cache[index] = 2;
+    }
     return true;
 }
 
@@ -723,6 +749,12 @@ void townmap_kstate_init(int map)
         }
 
         townmap_kstate = (uint8_t*)MALLOC(townmap_kstate_size);
+
+        // REMASTER: Allocate per-tile BMP existence cache.
+        townmap_bmp_exists_count = tmi.num_hor_tiles * tmi.num_vert_tiles;
+        if (townmap_bmp_exists_count > 0) {
+            townmap_bmp_exists_cache = (uint8_t*)CALLOC((size_t)townmap_bmp_exists_count, sizeof(uint8_t));
+        }
 
         // Save the map which k-state was initialized for.
         townmap_kstate_map = map;

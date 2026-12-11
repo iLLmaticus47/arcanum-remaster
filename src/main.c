@@ -44,6 +44,8 @@
 #include "game/scroll.h"
 #include "game/spell.h"
 #include "game/stat.h"
+#include "game/tb.h" // REMASTER: speech bubble zoom sync
+#include "game/tc.h" // REMASTER: dialogue zoom sync
 #include "game/tech.h"
 #include "game/wallcheck.h"
 #include "ui/charedit_ui.h"
@@ -726,6 +728,8 @@ void main_loop(void)
             }
         }
 
+        tc_sync_zoom(); // REMASTER: keep dialogue options inside zoomed view
+        tb_sync_zoom(); // REMASTER: keep crisp UI speech bubbles aligned with zoom
         tig_window_display();
 
         pc_obj = player_get_local_pc_obj();
@@ -804,7 +808,9 @@ void main_loop(void)
                         tig_debug_printf("iso_redraw...");
                         iso_redraw();
                         tig_debug_printf("tig_window_display...");
-                        tig_window_display();
+                        tc_sync_zoom(); // REMASTER: keep dialogue options inside zoomed view
+        tb_sync_zoom(); // REMASTER: keep crisp UI speech bubbles aligned with zoom
+        tig_window_display();
                         tig_debug_printf("completed.\n");
                         break;
                     case SDL_SCANCODE_O:
@@ -822,7 +828,9 @@ void main_loop(void)
                                 tig_ping();
                                 gamelib_ping();
                                 iso_redraw();
-                                tig_window_display();
+                                tc_sync_zoom(); // REMASTER: keep dialogue options inside zoomed view
+        tb_sync_zoom(); // REMASTER: keep crisp UI speech bubbles aligned with zoom
+        tig_window_display();
                             }
 
                             if (!combat_turn_based_is_active() || player_get_local_pc_obj() == combat_turn_based_whos_turn_get()) {

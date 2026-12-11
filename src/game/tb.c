@@ -3,6 +3,7 @@
 #include "game/gamelib.h"
 #include "game/object.h"
 #include "game/remaster_config.h"
+#include "game/tc.h" // REMASTER: avoid overlapping active dialogue options
 
 /**
  * The maximum number of text bubbles that can be active simultaneously.
@@ -59,11 +60,13 @@ typedef struct TextBubble {
     /* 0018 */ TigVideoBuffer* video_buffer;
     /* 001C */ TigRect rect;
     /* 002C */ TbPosition pos;
+    TigRect last_rect; // REMASTER: last invalidated/drawn world rect (tracks zoom changes)
 } TextBubble;
 
 static void tb_remove_internal(TextBubble* tb);
 static void tb_get_rect(TextBubble* tb, TigRect* rect);
 static void tb_calc_rect(TextBubble* tb, int64_t loc, int offset_x, int offset_y, TigRect* rect);
+static void tb_visible_safe_rect(TigRect* safe_out);
 static void tb_text_duration_changed(void);
 static TextBubble* find_text_bubble(int64_t obj);
 static TextBubble* find_free_text_bubble(int64_t obj);
@@ -93,6 +96,10 @@ static TigRect tb_content_rect = { 0, 0, TEXT_BUBBLE_WIDTH, TEXT_BUBBLE_HEIGHT }
 // `tb_scale` times larger (sharply) into `tb_big_buffers`, which is shown.
 static float tb_scale = 1.0f;
 static TigVideoBuffer* tb_big_buffers[MAX_TEXT_BUBBLES];
+static bool tb_use_ui_layer;
+static tig_window_handle_t tb_ui_windows[MAX_TEXT_BUBBLES];
+
+static void tb_ui_update_window(int idx, bool upload_pixels);
 
 static int tb_scaled(int value)
 {
@@ -241,8 +248,25 @@ bool tb_init(GameInitInfo* init_info)
         }
     }
 
-    // REMASTER: Enlarged speech text.
-    tb_scale = SDL_clamp(remaster_config_get()->text_scale, 1.0f, 3.0f);
+    // REMASTER: In layered mode, draw speech bubbles on crisp interface-layer
+    // click-through overlay windows so speech text never blurs when zooming the
+    // world camera in or out, and always stays clamped inside the visible view.
+    {
+        int ui_w = 0;
+        int ui_h = 0;
+
+        tig_window_screen_size(&ui_w, &ui_h);
+        tb_use_ui_layer = ui_w > 0 && ui_h > 0
+            && (ui_w != window_data.rect.width || ui_h != window_data.rect.height
+                || tig_video_world_zoom_min_get() < 0.999f);
+
+        if (tb_use_ui_layer) {
+            tb_scale = SDL_clamp(remaster_config_get()->text_scale / 1.5f, 1.0f, 2.0f);
+        } else {
+            tb_scale = SDL_clamp(remaster_config_get()->text_scale, 1.0f, 3.0f);
+        }
+    }
+
     if (tb_scale > 1.0f) {
         TigVideoBufferCreateInfo big_create_info = vb_create_info;
 
@@ -251,6 +275,30 @@ bool tb_init(GameInitInfo* init_info)
         for (idx = 0; idx < MAX_TEXT_BUBBLES; idx++) {
             if (tig_video_buffer_create(&big_create_info, &(tb_big_buffers[idx])) != TIG_OK) {
                 tb_big_buffers[idx] = NULL;
+            }
+        }
+    }
+
+    for (idx = 0; idx < MAX_TEXT_BUBBLES; idx++) {
+        tb_ui_windows[idx] = TIG_WINDOW_HANDLE_INVALID;
+    }
+
+    if (tb_use_ui_layer) {
+        TigWindowData ui_wd;
+
+        SDL_zero(ui_wd);
+        ui_wd.flags = TIG_WINDOW_TRANSPARENT | TIG_WINDOW_CLICK_THROUGH | TIG_WINDOW_HIDDEN;
+        ui_wd.rect.x = 0;
+        ui_wd.rect.y = 0;
+        ui_wd.rect.width = tb_scaled(TEXT_BUBBLE_WIDTH);
+        ui_wd.rect.height = tb_scaled(TEXT_BUBBLE_HEIGHT);
+        ui_wd.background_color = tb_background_color;
+        ui_wd.color_key = tb_background_color;
+        for (idx = 0; idx < MAX_TEXT_BUBBLES; idx++) {
+            if (tig_window_create(&ui_wd, &(tb_ui_windows[idx])) == TIG_OK) {
+                tig_window_move_above_world(tb_ui_windows[idx]);
+            } else {
+                tb_ui_windows[idx] = TIG_WINDOW_HANDLE_INVALID;
             }
         }
     }
@@ -299,14 +347,19 @@ void tb_exit(void)
         tig_font_destroy(tb_fonts[idx]);
     }
 
-    // Destroy video buffers for each text bubble.
+    // Destroy video buffers and overlay windows for each text bubble.
     for (idx = 0; idx < MAX_TEXT_BUBBLES; idx++) {
+        if (tb_ui_windows[idx] != TIG_WINDOW_HANDLE_INVALID) {
+            tig_window_destroy(tb_ui_windows[idx]);
+            tb_ui_windows[idx] = TIG_WINDOW_HANDLE_INVALID;
+        }
         tig_video_buffer_destroy(tb_text_bubbles[idx].video_buffer);
         if (tb_big_buffers[idx] != NULL) {
             tig_video_buffer_destroy(tb_big_buffers[idx]);
             tb_big_buffers[idx] = NULL;
         }
     }
+    tb_use_ui_layer = false;
 
     tb_iso_window_handle = TIG_WINDOW_HANDLE_INVALID;
     tb_iso_window_invalidate_rect = NULL;
@@ -350,7 +403,81 @@ void tb_map_close(void)
  */
 void tb_toggle(void)
 {
+    int idx;
     tb_enabled = !tb_enabled;
+    if (tb_use_ui_layer) {
+        for (idx = 0; idx < MAX_TEXT_BUBBLES; idx++) {
+            if ((tb_text_bubbles[idx].flags & TEXT_BUBBLE_IN_USE) != 0) {
+                tb_ui_update_window(idx, false);
+            }
+        }
+    }
+}
+
+static void tb_ui_update_window(int idx, bool upload_pixels)
+{
+    TextBubble* tb;
+    tig_window_handle_t win;
+    TigRect rect;
+
+    if (!tb_use_ui_layer || idx < 0 || idx >= MAX_TEXT_BUBBLES) {
+        return;
+    }
+
+    tb = &(tb_text_bubbles[idx]);
+    win = tb_ui_windows[idx];
+    if (win == TIG_WINDOW_HANDLE_INVALID) {
+        return;
+    }
+
+    if (!tb_enabled
+        || tb_view_options.type != VIEW_TYPE_ISOMETRIC
+        || (tb->flags & TEXT_BUBBLE_IN_USE) == 0) {
+        if (!tig_window_is_hidden(win)) {
+            tig_window_hide(win);
+        }
+        return;
+    }
+
+    if (upload_pixels && tb->rect.width > 0 && tb->rect.height > 0) {
+        TigRect dst_r = { 0, 0, tb->rect.width, tb->rect.height };
+        tig_window_fill(win, NULL, tb_background_color);
+        tig_window_copy_from_vbuffer(win, &dst_r, tb_shown_buffer(tb), &(tb->rect));
+    }
+
+    tb_get_rect(tb, &rect);
+    if (rect.width <= 0 || rect.height <= 0) {
+        if (!tig_window_is_hidden(win)) {
+            tig_window_hide(win);
+        }
+        return;
+    }
+
+    tig_window_set_rect(win, rect.x, rect.y, rect.width, rect.height);
+    if (upload_pixels) {
+        tig_window_move_above_world(win);
+    }
+    if (tig_window_is_hidden(win)) {
+        tig_window_show(win);
+    } else if (upload_pixels) {
+        tig_window_invalidate_rect(&rect);
+    }
+    tb->last_rect = rect;
+}
+
+void tb_sync_zoom(void)
+{
+    int idx;
+
+    if (!tb_use_ui_layer) {
+        return;
+    }
+
+    for (idx = 0; idx < MAX_TEXT_BUBBLES; idx++) {
+        if ((tb_text_bubbles[idx].flags & TEXT_BUBBLE_IN_USE) != 0) {
+            tb_ui_update_window(idx, false);
+        }
+    }
 }
 
 /**
@@ -365,15 +492,34 @@ void tb_ping(tig_timestamp_t timestamp)
 
     for (idx = 0; idx < MAX_TEXT_BUBBLES; idx++) {
         // Check if the bubble has expired.
-        if ((tb_text_bubbles[idx].flags & TEXT_BUBBLE_IN_USE) != 0
-            && (tb_text_bubbles[idx].flags & TEXT_BUBBLE_PERMANENT) == 0
-            && tig_timer_between(tb_text_bubbles[idx].timestamp, timestamp) > tb_text_bubbles[idx].duration) {
-            // Retrive and invalidate text bubble screen rectangle.
-            tb_get_rect(&(tb_text_bubbles[idx]), &rect);
-            tb_iso_window_invalidate_rect(&rect);
+        if ((tb_text_bubbles[idx].flags & TEXT_BUBBLE_IN_USE) != 0) {
+            if ((tb_text_bubbles[idx].flags & TEXT_BUBBLE_PERMANENT) == 0
+                && tig_timer_between(tb_text_bubbles[idx].timestamp, timestamp) > tb_text_bubbles[idx].duration) {
+                if (!tb_use_ui_layer) {
+                    tb_get_rect(&(tb_text_bubbles[idx]), &rect);
+                    if (tb_text_bubbles[idx].last_rect.width > 0 && tb_text_bubbles[idx].last_rect.height > 0) {
+                        tig_rect_union(&rect, &(tb_text_bubbles[idx].last_rect), &rect);
+                    }
+                    tb_iso_window_invalidate_rect(&rect);
+                }
 
-            // Destroy the bubble.
-            tb_remove_internal(&(tb_text_bubbles[idx]));
+                // Destroy the bubble.
+                tb_remove_internal(&(tb_text_bubbles[idx]));
+            } else if (tb_use_ui_layer) {
+                tb_ui_update_window(idx, false);
+            } else {
+                tb_get_rect(&(tb_text_bubbles[idx]), &rect);
+                if (tb_text_bubbles[idx].last_rect.width > 0
+                    && (rect.x != tb_text_bubbles[idx].last_rect.x
+                        || rect.y != tb_text_bubbles[idx].last_rect.y
+                        || rect.width != tb_text_bubbles[idx].last_rect.width
+                        || rect.height != tb_text_bubbles[idx].last_rect.height)) {
+                    TigRect combined;
+                    tig_rect_union(&(tb_text_bubbles[idx].last_rect), &rect, &combined);
+                    tb_text_bubbles[idx].last_rect = rect;
+                    tb_iso_window_invalidate_rect(&combined);
+                }
+            }
         }
     }
 }
@@ -392,7 +538,7 @@ void tb_draw(GameDrawInfo* draw_info)
     TigRect src_rect;
 
     // Ensure text bubble rendering is enabled.
-    if (!tb_enabled) {
+    if (!tb_enabled || tb_use_ui_layer) {
         return;
     }
 
@@ -407,6 +553,7 @@ void tb_draw(GameDrawInfo* draw_info)
         if ((tb_text_bubbles[idx].flags & TEXT_BUBBLE_IN_USE) != 0) {
             // Get the bubble's screen rect.
             tb_get_rect(&(tb_text_bubbles[idx]), &tb_rect);
+            tb_text_bubbles[idx].last_rect = tb_rect; // REMASTER
 
             // Iterate through dirty rects to check if text bubble needs to be
             // rendered at all.
@@ -500,9 +647,14 @@ void tb_add(int64_t obj, int type, const char* str)
     // Mark the object as having a text bubble.
     object_flags_set(obj, OF_TEXT);
 
-    // Invalidate the screen rect as dirty.
-    tb_get_rect(tb, &dirty_rect);
-    tb_iso_window_invalidate_rect(&dirty_rect);
+    // Invalidate the screen rect as dirty or present the UI overlay window.
+    if (tb_use_ui_layer) {
+        tb_ui_update_window((int)(tb - tb_text_bubbles), true);
+    } else {
+        tb_get_rect(tb, &dirty_rect);
+        tb->last_rect = dirty_rect; // REMASTER
+        tb_iso_window_invalidate_rect(&dirty_rect);
+    }
 }
 
 /**
@@ -550,6 +702,11 @@ void tb_notify_moved(int64_t obj, int64_t loc, int offset_x, int offset_y)
         return;
     }
 
+    if (tb_use_ui_layer) {
+        tb_ui_update_window((int)(tb - tb_text_bubbles), false);
+        return;
+    }
+
     // Retrieve current screen rect (based on the current object's position).
     tb_get_rect(tb, &rect);
 
@@ -557,7 +714,11 @@ void tb_notify_moved(int64_t obj, int64_t loc, int offset_x, int offset_y)
     tb_calc_rect(tb, loc, offset_x, offset_y, &new_rect);
 
     // Invalidate the combined area.
+    if (tb->last_rect.width > 0 && tb->last_rect.height > 0) {
+        tig_rect_union(&rect, &(tb->last_rect), &rect);
+    }
     tig_rect_union(&rect, &new_rect, &rect);
+    tb->last_rect = new_rect; // REMASTER
     tb_iso_window_invalidate_rect(&rect);
 }
 
@@ -609,9 +770,19 @@ void tb_remove_internal(TextBubble* tb)
     TigRect rect;
     unsigned int flags;
 
-    // Invalidate the bubble's screen area.
-    tb_get_rect(tb, &rect);
-    tb_iso_window_invalidate_rect(&rect);
+    // Hide overlay window or invalidate the bubble's world screen area.
+    if (tb_use_ui_layer) {
+        int idx = (int)(tb - tb_text_bubbles);
+        if (idx >= 0 && idx < MAX_TEXT_BUBBLES && tb_ui_windows[idx] != TIG_WINDOW_HANDLE_INVALID) {
+            tig_window_hide(tb_ui_windows[idx]);
+        }
+    } else {
+        tb_get_rect(tb, &rect);
+        if (tb->last_rect.width > 0 && tb->last_rect.height > 0) {
+            tig_rect_union(&rect, &(tb->last_rect), &rect);
+        }
+        tb_iso_window_invalidate_rect(&rect);
+    }
 
     // Clear the text flag on the associated object.
     flags = obj_field_int32_get(tb->obj, OBJ_F_FLAGS);
@@ -621,6 +792,7 @@ void tb_remove_internal(TextBubble* tb)
     // Reset the text bubble's properties.
     tb->flags = 0;
     tb->obj = OBJ_HANDLE_NULL;
+    SDL_zero(tb->last_rect); // REMASTER
 }
 
 /**
@@ -643,6 +815,49 @@ void tb_get_rect(TextBubble* tb, TigRect* rect)
     tb_calc_rect(tb, loc, offset_x, offset_y, rect);
 }
 
+// REMASTER: Computes the safe area (in interface coordinates when
+// `tb_use_ui_layer` is active, below the top bar and above the bottom bar /
+// active dialogue options).
+static void tb_visible_safe_rect(TigRect* safe_out)
+{
+    int ui_w = 0;
+    int ui_h = 0;
+    TigRect tc_rect;
+
+    if (tb_use_ui_layer) {
+        int left;
+        int top;
+        int right;
+        int bottom;
+
+        tig_window_screen_size(&ui_w, &ui_h);
+        left = 8;
+        top = 45;
+        right = ui_w > 16 ? ui_w - 8 : ui_w;
+        bottom = ui_h > 170 ? ui_h - 165 : ui_h - 8;
+
+        if (tc_get_active_rect(&tc_rect) && tc_rect.y - 6 < bottom && tc_rect.y - 6 > top + 30) {
+            bottom = tc_rect.y - 6;
+        }
+        if (right <= left) {
+            left = 0;
+            right = ui_w;
+        }
+        if (bottom <= top) {
+            top = 0;
+            bottom = ui_h;
+        }
+
+        safe_out->x = left;
+        safe_out->y = top;
+        safe_out->width = right - left;
+        safe_out->height = bottom - top;
+        return;
+    }
+
+    *safe_out = tb_iso_content_rect;
+}
+
 /**
  * Computes the text bubble's screen rectangle based on object location and
  * offsets.
@@ -655,8 +870,11 @@ void tb_calc_rect(TextBubble* tb, int64_t loc, int offset_x, int offset_y, TigRe
     int64_t y;
     int cell;
     int attempt;
+    TigRect safe;
+    int cx;
+    int cy;
 
-    // Retrieve screen coordinates of the location.
+    // Retrieve world screen coordinates of the location.
     location_xy(loc, &x, &y);
 
     // Center it and offset by the given values.
@@ -675,33 +893,72 @@ void tb_calc_rect(TextBubble* tb, int64_t loc, int offset_x, int offset_y, TigRe
         return;
     }
 
+    // REMASTER: Project from world pixels to crisp interface coordinates.
+    if (tb_use_ui_layer) {
+        int sx = (int)x;
+        int sy = (int)y;
+        tig_window_world_to_screen(&sx, &sy);
+        x = sx;
+        y = sy;
+    }
+
     // Set the rectangle's size based on the bubble's content.
     rect->width = tb->rect.width;
     rect->height = tb->rect.height;
+
+    tb_visible_safe_rect(&safe);
+
+    // Hide non-permanent ambient barks from speakers far off-screen.
+    if (tb_use_ui_layer
+        && (tb->flags & TEXT_BUBBLE_PERMANENT) == 0
+        && (x < safe.x - 100 || x > safe.x + safe.width + 100
+            || y < safe.y - 100 || y > safe.y + safe.height + 100)) {
+        rect->x = 0;
+        rect->y = 0;
+        rect->width = 0;
+        rect->height = 0;
+        return;
+    }
+
+    // Re-pick placement if unset or if camera zoom pushed the previous slot
+    // outside the visible safe viewport.
+    if (tb->pos != TB_POS_INVALID) {
+        rect->x = (int)x;
+        rect->y = (int)y;
+        adjust_text_bubble_rect(rect, tb->pos);
+        if (rect->x < safe.x
+            || rect->y < safe.y
+            || rect->x + rect->width > safe.x + safe.width
+            || rect->y + rect->height > safe.y + safe.height) {
+            tb->pos = TB_POS_INVALID;
+        }
+    }
 
     // Determine the bubble's position if not already set.
     if (tb->pos == TB_POS_INVALID) {
         tb->pos = TB_POS_TOP;
 
-        // Calculate the screen cell based on coordinates.
+        // Calculate the screen cell relative to the visible viewport center.
+        cx = safe.x + safe.width / 2;
+        cy = safe.y + safe.height / 2;
         cell = 0;
-        if (x >= 380) {
-            if (x >= 420) {
+        if (x >= cx - 20) {
+            if (x >= cx + 20) {
                 cell += 2;
             } else {
                 cell += 1;
             }
         }
 
-        if (y >= 190) {
-            if (y >= 290) {
+        if (y >= cy - 50) {
+            if (y >= cy + 50) {
                 cell += 6;
             } else {
                 cell += 3;
             }
         }
 
-        // Try different positions until one fits within the content rectangle.
+        // Try different positions until one fits within the safe viewport.
         for (attempt = 0; attempt < TB_POS_COUNT; attempt++) {
             rect->x = (int)x;
             rect->y = (int)y;
@@ -709,11 +966,11 @@ void tb_calc_rect(TextBubble* tb, int64_t loc, int offset_x, int offset_y, TigRe
             // Adjust the rectangle based on the current position attempt.
             adjust_text_bubble_rect(rect, tb_placement_tbl[cell][attempt]);
 
-            // Check if the adjusted rectangle fits within the content area.
-            if (rect->x >= tb_iso_content_rect.x
-                && rect->y >= tb_iso_content_rect.y
-                && rect->x + rect->width <= tb_iso_content_rect.x + tb_iso_content_rect.width
-                && rect->y + rect->height <= tb_iso_content_rect.y + tb_iso_content_rect.height) {
+            // Check if the adjusted rectangle fits within the visible area.
+            if (rect->x >= safe.x
+                && rect->y >= safe.y
+                && rect->x + rect->width <= safe.x + safe.width
+                && rect->y + rect->height <= safe.y + safe.height) {
                 tb->pos = tb_placement_tbl[cell][attempt];
                 break;
             }
@@ -725,6 +982,23 @@ void tb_calc_rect(TextBubble* tb, int64_t loc, int offset_x, int offset_y, TigRe
     rect->y = (int)y;
 
     adjust_text_bubble_rect(rect, tb->pos);
+
+    // REMASTER: Always clamp permanent dialogue speech and on-screen speakers
+    // inside the visible safe viewport so text never disappears off screen.
+    if ((tb->flags & TEXT_BUBBLE_PERMANENT) != 0
+        || (x >= safe.x - 100 && x <= safe.x + safe.width + 100
+            && y >= safe.y - 100 && y <= safe.y + safe.height + 100)) {
+        if (rect->width <= safe.width) {
+            rect->x = SDL_clamp(rect->x, safe.x, safe.x + safe.width - rect->width);
+        } else {
+            rect->x = safe.x + (safe.width - rect->width) / 2;
+        }
+        if (rect->height <= safe.height) {
+            rect->y = SDL_clamp(rect->y, safe.y, safe.y + safe.height - rect->height);
+        } else {
+            rect->y = safe.y;
+        }
+    }
 }
 
 /**
@@ -829,38 +1103,43 @@ TextBubble* find_free_text_bubble(int64_t obj)
  */
 void adjust_text_bubble_rect(TigRect* rect, TbPosition pos)
 {
+    int top_off = tb_use_ui_layer ? 65 : 100;
+    int side_off = tb_use_ui_layer ? 45 : 80;
+    int diag_x = tb_use_ui_layer ? 25 : 40;
+    int diag_y = tb_use_ui_layer ? 38 : 55;
+
     switch (pos) {
     case TB_POS_TOP:
         rect->x -= rect->width / 2;
-        rect->y -= rect->height + 100;
+        rect->y -= rect->height + top_off;
         break;
     case TB_POS_TOP_RIGHT:
-        rect->x += 40;
-        rect->y -= rect->height / 2 + 55;
+        rect->x += diag_x;
+        rect->y -= rect->height / 2 + diag_y;
         break;
     case TB_POS_RIGHT:
-        rect->x += 80;
+        rect->x += side_off;
         rect->y -= rect->height / 2;
         break;
     case TB_POS_BOTTOM_RIGHT:
-        rect->x += 40;
-        rect->y += rect->height / 2 + 20;
+        rect->x += diag_x;
+        rect->y += rect->height / 2 + 16;
         break;
     case TB_POS_BOTTOM:
         rect->x -= rect->width / 2;
         rect->y += 10;
         break;
     case TB_POS_BOTTOM_LEFT:
-        rect->x -= rect->width + 40;
-        rect->y += rect->height / 2 + 20;
+        rect->x -= rect->width + diag_x;
+        rect->y += rect->height / 2 + 16;
         break;
     case TB_POS_LEFT:
-        rect->x -= rect->width + 80;
+        rect->x -= rect->width + side_off;
         rect->y -= rect->height / 2;
         break;
     case TB_POS_TOP_LEFT:
-        rect->x -= rect->width + 40;
-        rect->y -= rect->height / 2 + 55;
+        rect->x -= rect->width + diag_x;
+        rect->y -= rect->height / 2 + diag_y;
         break;
     default:
         break;

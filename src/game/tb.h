@@ -29,4 +29,8 @@ void tb_notify_moved(int64_t obj, int64_t loc, int offset_x, int offset_y);
 void tb_remove(int64_t obj);
 void tb_clear(void);
 
+// REMASTER: Syncs interface-layer speech bubble positions with live camera
+// zoom and scrolling every frame.
+void tb_sync_zoom(void);
+
 #endif /* ARCANUM_GAME_TB_H_ */

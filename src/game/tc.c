@@ -18,7 +18,8 @@
 #define TEXT_CONVERSATION_VERT_SPACING 3
 
 static void tc_render_internal(TigRectListNode* node);
-static int tc_ui_height_to_world(int height);
+static void tc_compute_content_rect(TigRect* rect_out);
+static void tc_update_layout(bool invalidate_old);
 
 // REMASTER: Dialogue text scale (remaster.ini `TextScale`). The options are
 // laid out as before in `tc_scratch_video_buffer`, with every glyph also drawn
@@ -28,6 +29,13 @@ static int tc_ui_height_to_world(int height);
 static float tc_scale = 1.0f;
 static TigVideoBuffer* tc_text_video_buffer;
 static TigRect tc_text_rect;
+static int tc_natural_width;
+static bool tc_compact;
+static bool tc_use_ui_layer;
+static tig_window_handle_t tc_ui_window = TIG_WINDOW_HANDLE_INVALID;
+static tig_color_t tc_key_color;
+
+static void tc_ui_sync_buffer(void);
 
 static int tc_scaled(int value)
 {
@@ -183,15 +191,38 @@ bool tc_init(GameInitInfo* init_info)
 
     tc_iso_window_rect = window_data.rect;
 
-    // REMASTER: Enlarged dialogue text.
-    tc_scale = SDL_clamp(remaster_config_get()->text_scale, 1.0f, 3.0f);
+    // REMASTER: In layered mode (UiScale active), draw dialogue options on a
+    // dedicated interface-layer overlay window so text stays 100% razor-sharp
+    // and properly positioned above the bottom bar regardless of world camera
+    // zoom in/out.
+    {
+        int ui_w = 0;
+        int ui_h = 0;
 
-    // Set up the intermediate video buffers' rect.
-    // REMASTER: Laid out narrower so the enlarged box still fits the window.
-    tc_intermediate_video_buffer_rect.x = 0;
-    tc_intermediate_video_buffer_rect.y = 0;
-    tc_intermediate_video_buffer_rect.width = (int)((float)window_data.rect.width / tc_scale);
-    tc_intermediate_video_buffer_rect.height = 100;
+        tig_window_screen_size(&ui_w, &ui_h);
+        tc_use_ui_layer = ui_w > 0 && ui_h > 0
+            && (ui_w != window_data.rect.width || ui_h != window_data.rect.height
+                || tig_video_world_zoom_min_get() < 0.999f);
+
+        if (tc_use_ui_layer) {
+            // The interface layer is already magnified by `UiScale` (default
+            // 1.5), so 1.0x native bitmap font stays razor-sharp with zero
+            // resampling blur; scale only if TextScale exceeds 1.5.
+            tc_scale = SDL_clamp(remaster_config_get()->text_scale / 1.5f, 1.0f, 2.0f);
+            tc_key_color = tig_color_make(0, 0, 255);
+            tc_intermediate_video_buffer_rect.x = 0;
+            tc_intermediate_video_buffer_rect.y = 0;
+            tc_intermediate_video_buffer_rect.width = SDL_clamp((int)((float)(ui_w - 16) / tc_scale), 400, ui_w);
+            tc_intermediate_video_buffer_rect.height = 100;
+        } else {
+            tc_scale = SDL_clamp(remaster_config_get()->text_scale, 1.0f, 3.0f);
+            tc_key_color = tig_color_make(0, 0, 0);
+            tc_intermediate_video_buffer_rect.x = 0;
+            tc_intermediate_video_buffer_rect.y = 0;
+            tc_intermediate_video_buffer_rect.width = (int)((float)window_data.rect.width / tc_scale);
+            tc_intermediate_video_buffer_rect.height = 100;
+        }
+    }
 
     tc_text_rect.x = 0;
     tc_text_rect.y = 0;
@@ -203,7 +234,7 @@ bool tc_init(GameInitInfo* init_info)
     vb_create_info.flags = TIG_VIDEO_BUFFER_CREATE_COLOR_KEY | TIG_VIDEO_BUFFER_CREATE_SYSTEM_MEMORY;
     vb_create_info.width = tc_intermediate_video_buffer_rect.width;
     vb_create_info.height = tc_intermediate_video_buffer_rect.height;
-    vb_create_info.color_key = tig_color_make(0, 0, 0);
+    vb_create_info.color_key = tc_key_color;
     vb_create_info.background_color = vb_create_info.color_key;
     if (tig_video_buffer_create(&vb_create_info, &tc_scratch_video_buffer) != TIG_OK) {
         return false;
@@ -233,6 +264,25 @@ bool tc_init(GameInitInfo* init_info)
         }
         tig_video_buffer_destroy(tc_scratch_video_buffer);
         return false;
+    }
+
+    if (tc_use_ui_layer) {
+        TigWindowData ui_wd;
+
+        SDL_zero(ui_wd);
+        ui_wd.flags = TIG_WINDOW_TRANSPARENT | TIG_WINDOW_TRANSLUCENT_BG | TIG_WINDOW_HIDDEN;
+        ui_wd.rect.x = 0;
+        ui_wd.rect.y = 0;
+        ui_wd.rect.width = tc_text_rect.width;
+        ui_wd.rect.height = tc_text_rect.height;
+        ui_wd.background_color = tc_key_color;
+        ui_wd.color_key = tc_key_color;
+        if (tig_window_create(&ui_wd, &tc_ui_window) == TIG_OK) {
+            tig_window_move_above_world(tc_ui_window);
+        } else {
+            tc_ui_window = TIG_WINDOW_HANDLE_INVALID;
+            tc_use_ui_layer = false;
+        }
     }
 
     // Set up font creation parameters.
@@ -284,6 +334,12 @@ void tc_exit(void)
     tig_video_buffer_destroy(tc_backdrop_video_buffer);
     tig_video_buffer_destroy(tc_scratch_video_buffer);
 
+    if (tc_ui_window != TIG_WINDOW_HANDLE_INVALID) {
+        tig_window_destroy(tc_ui_window);
+        tc_ui_window = TIG_WINDOW_HANDLE_INVALID;
+    }
+    tc_use_ui_layer = false;
+
     tc_iso_window_handle = TIG_WINDOW_HANDLE_INVALID;
     tc_iso_window_invalidate_rect = NULL;
 }
@@ -326,7 +382,7 @@ void tc_draw(GameDrawInfo* draw_info)
     }
 
     // Make sure text conversation is currently active.
-    if (!tc_active) {
+    if (!tc_active || tc_use_ui_layer) {
         return;
     }
 
@@ -344,7 +400,7 @@ void tc_scroll(int dx, int dy)
     TigRect rect;
 
     // Make sure we're not in the editor.
-    if (tc_editor) {
+    if (tc_editor || tc_use_ui_layer) {
         return;
     }
 
@@ -397,7 +453,14 @@ void tc_show(void)
 
     // Mark as visible and trigger a redraw.
     tc_active = true;
-    tc_iso_window_invalidate_rect(&tc_content_rect);
+    tc_update_layout(false); // REMASTER: place inside interface / zoomed view
+    if (tc_use_ui_layer && tc_ui_window != TIG_WINDOW_HANDLE_INVALID) {
+        tc_ui_sync_buffer();
+        tig_window_move_above_world(tc_ui_window);
+        tig_window_show(tc_ui_window);
+    } else {
+        tc_iso_window_invalidate_rect(&tc_content_rect);
+    }
 }
 
 /**
@@ -420,7 +483,11 @@ void tc_hide(void)
     }
 
     tc_active = false;
-    tc_iso_window_invalidate_rect(&tc_content_rect);
+    if (tc_use_ui_layer && tc_ui_window != TIG_WINDOW_HANDLE_INVALID) {
+        tig_window_hide(tc_ui_window);
+    } else {
+        tc_iso_window_invalidate_rect(&tc_content_rect);
+    }
 }
 
 /**
@@ -437,13 +504,12 @@ void tc_clear(bool compact)
         return;
     }
 
-    // Clear scratch (text) video buffer with black color (which is also a key
-    // color, effectively making it transparent).
+    // Clear scratch (text) video buffer with the color key (transparent).
     tig_video_buffer_fill(tc_scratch_video_buffer,
         &tc_intermediate_video_buffer_rect,
-        tig_color_make(0, 0, 0));
+        tc_key_color);
     if (tc_text_video_buffer != tc_scratch_video_buffer) {
-        tig_video_buffer_fill(tc_text_video_buffer, &tc_text_rect, tig_color_make(0, 0, 0));
+        tig_video_buffer_fill(tc_text_video_buffer, &tc_text_rect, tc_key_color);
     }
 
     // Reset all option strings.
@@ -452,42 +518,128 @@ void tc_clear(bool compact)
     }
 
     // Invalidate current content rect (if any).
-    tc_iso_window_invalidate_rect(&tc_content_rect);
+    if (!tc_use_ui_layer) {
+        tc_iso_window_invalidate_rect(&tc_content_rect);
+    }
 
     // Reset highlight state and some internal flag (which is unused).
     tc_highlighted_idx = -1;
     dword_5FF544 = false;
 
-    // Set default content size and center it horizontally.
-    // REMASTER: In the enlarged size.
-    tc_content_rect.width = tc_scaled(400);
-    tc_content_rect.height = tc_text_rect.height;
-    tc_content_rect.x = (tc_iso_window_rect.width - tc_content_rect.width) / 2;
-
-    // Adjust vertical position depending on normal vs. compact mode.
-    // REMASTER: The offsets are the height of the bottom interface bar, which
-    // is measured in interface space; convert them to world pixels so the box
-    // sits right above the (possibly magnified) bar.
-    if (compact) {
-        tc_content_rect.y = tc_iso_window_rect.height - tc_content_rect.height - tc_ui_height_to_world(37);
-    } else {
-        tc_content_rect.y = tc_iso_window_rect.height - tc_content_rect.height - tc_ui_height_to_world(159);
+    // Set default content size and position it right above the bottom bar.
+    tc_compact = compact;
+    tc_natural_width = tc_scaled(400);
+    if (tc_natural_width > tc_text_rect.width) {
+        tc_natural_width = tc_text_rect.width;
+    }
+    tc_update_layout(false);
+    if (tc_use_ui_layer) {
+        tc_ui_sync_buffer();
     }
 }
 
-// REMASTER: Converts a vertical distance from interface space to world pixels
-// (identity when interface scaling is off).
-static int tc_ui_height_to_world(int height)
+static void tc_ui_sync_buffer(void)
 {
-    int ui_width;
-    int ui_height;
+    TigRect r;
 
-    tig_window_screen_size(&ui_width, &ui_height);
-    if (ui_height <= 0 || ui_height == tc_iso_window_rect.height) {
-        return height;
+    if (!tc_use_ui_layer || tc_ui_window == TIG_WINDOW_HANDLE_INVALID || tc_text_video_buffer == NULL) {
+        return;
     }
 
-    return (height * tc_iso_window_rect.height + ui_height - 1) / ui_height;
+    r.x = 0;
+    r.y = 0;
+    r.width = tc_content_rect.width;
+    r.height = tc_content_rect.height;
+    tig_window_fill(tc_ui_window, &r, tc_key_color);
+    tig_window_copy_from_vbuffer(tc_ui_window, &r, tc_text_video_buffer, &r);
+    if (tc_active) {
+        tig_window_invalidate_rect(&tc_content_rect);
+    }
+}
+
+// REMASTER: Computes `tc_content_rect` (in interface coordinates when
+// `tc_use_ui_layer` is active, or in world coordinates when layered mode is off).
+static void tc_compute_content_rect(TigRect* rect_out)
+{
+    int ui_w = 0;
+    int ui_h = 0;
+    int nat_w = tc_natural_width > 0 ? tc_natural_width : tc_scaled(400);
+    int nat_h = tc_text_rect.height > 0 ? tc_text_rect.height : 100;
+
+    if (tc_use_ui_layer) {
+        int bot_bar = tc_compact ? 37 : 159;
+        int w;
+        int h;
+        int x;
+        int y;
+
+        tig_window_screen_size(&ui_w, &ui_h);
+        w = SDL_clamp(nat_w, 1, SDL_min(tc_text_rect.width, ui_w > 16 ? ui_w - 16 : tc_text_rect.width));
+        h = SDL_clamp(nat_h, 1, tc_text_rect.height);
+        x = (ui_w - w) / 2;
+        y = ui_h - bot_bar - h;
+        if (y < 45) {
+            y = 45;
+        }
+        rect_out->x = x;
+        rect_out->y = y;
+        rect_out->width = w;
+        rect_out->height = h;
+        return;
+    }
+
+    rect_out->width = SDL_clamp(nat_w, 1, tc_text_rect.width);
+    rect_out->height = SDL_clamp(nat_h, 1, tc_text_rect.height);
+    rect_out->x = (tc_iso_window_rect.width - rect_out->width) / 2;
+    rect_out->y = tc_iso_window_rect.height - rect_out->height - (tc_compact ? 37 : 159);
+}
+
+static void tc_update_layout(bool invalidate_old)
+{
+    TigRect next_rect;
+
+    tc_compute_content_rect(&next_rect);
+    if (next_rect.x == tc_content_rect.x
+        && next_rect.y == tc_content_rect.y
+        && next_rect.width == tc_content_rect.width
+        && next_rect.height == tc_content_rect.height) {
+        return;
+    }
+
+    if (tc_use_ui_layer && tc_ui_window != TIG_WINDOW_HANDLE_INVALID) {
+        tc_content_rect = next_rect;
+        tig_window_set_rect(tc_ui_window, next_rect.x, next_rect.y, next_rect.width, next_rect.height);
+        return;
+    }
+
+    if (invalidate_old && tc_active && tc_content_rect.width > 0 && tc_content_rect.height > 0) {
+        tc_iso_window_invalidate_rect(&tc_content_rect);
+    }
+
+    tc_content_rect = next_rect;
+
+    if (invalidate_old && tc_active) {
+        tc_iso_window_invalidate_rect(&tc_content_rect);
+    }
+}
+
+void tc_sync_zoom(void)
+{
+    if (tc_editor || !tc_active || tc_use_ui_layer) {
+        return;
+    }
+
+    tc_update_layout(true);
+}
+
+bool tc_get_active_rect(TigRect* rect_out)
+{
+    if (tc_editor || !tc_active || rect_out == NULL) {
+        return false;
+    }
+
+    *rect_out = tc_content_rect;
+    return true;
 }
 
 /**
@@ -515,11 +667,10 @@ void tc_set_option(int index, const char* str)
     rect.width = tc_intermediate_video_buffer_rect.width - TEXT_CONVERSATION_HOR_PADDING * 2;
     rect.height = tc_line_height;
 
-    // Clear scratch (text) video buffer with black color (which is also a key
-    // color, effectively making it transparent).
+    // Clear scratch (text) video buffer with the color key.
     tig_video_buffer_fill(tc_scratch_video_buffer,
         &rect,
-        tig_color_make(0, 0, 0));
+        tc_key_color);
     if (tc_text_video_buffer != tc_scratch_video_buffer) {
         TigRect text_rect;
 
@@ -527,33 +678,43 @@ void tc_set_option(int index, const char* str)
         text_rect.y = tc_scaled(rect.y);
         text_rect.width = tc_scaled(rect.x + rect.width) - text_rect.x;
         text_rect.height = tc_scaled(rect.y + rect.height) - text_rect.y;
-        tig_video_buffer_fill(tc_text_video_buffer, &text_rect, tig_color_make(0, 0, 0));
+        tig_video_buffer_fill(tc_text_video_buffer, &text_rect, tc_key_color);
     }
 
     highlighted = false;
 
-    // Check of the mouse is over the option's rect and pick an appropriate
-    // font.
-    //
-    // TODO: Probably missing horizontal rect constraints.
-    // REMASTER: The box lives in the world window; convert the mouse position
-    // from interface space to world pixels.
-    if (tig_mouse_get_state(&mouse_state) == TIG_OK
-        && (tig_window_screen_to_world(&(mouse_state.x), &(mouse_state.y)), true)
-        && mouse_state.x - tc_iso_window_rect.x >= tc_content_rect.x
-        && mouse_state.y - tc_iso_window_rect.y >= tc_content_rect.y
-        && mouse_state.x - tc_iso_window_rect.x < tc_content_rect.x + tc_content_rect.width
-        && mouse_state.y - tc_iso_window_rect.y < tc_content_rect.y + tc_content_rect.height
-        && mouse_state.y - tc_iso_window_rect.y - tc_content_rect.y >= tc_scaled(rect.y)
-        && mouse_state.y - tc_iso_window_rect.y - tc_content_rect.y < tc_scaled(rect.y + rect.height)) {
-        highlighted = true;
+    // Check if the mouse is over the option's rect and pick an appropriate font.
+    if (tig_mouse_get_state(&mouse_state) == TIG_OK && tc_content_rect.height > 0) {
+        int mx = mouse_state.x;
+        int my = mouse_state.y;
+        int ox = tc_use_ui_layer ? 0 : tc_iso_window_rect.x;
+        int oy = tc_use_ui_layer ? 0 : tc_iso_window_rect.y;
 
-        if (dword_5FF544) {
-            // NOTE: Since `dword_5FF544` is never set, this code path is dead.
-            tig_font_push(tc_red_font);
+        if (!tc_use_ui_layer) {
+            tig_window_screen_to_world(&mx, &my);
+        }
+
+        if (mx - ox >= tc_content_rect.x
+            && my - oy >= tc_content_rect.y
+            && mx - ox < tc_content_rect.x + tc_content_rect.width
+            && my - oy < tc_content_rect.y + tc_content_rect.height) {
+            int rel_y = my - oy - tc_content_rect.y;
+            int hover_idx = SDL_clamp((rel_y * TEXT_CONVERSATION_LINES) / tc_content_rect.height, 0, TEXT_CONVERSATION_LINES - 1);
+            if (hover_idx == index) {
+                highlighted = true;
+
+                if (dword_5FF544) {
+                    // NOTE: Since `dword_5FF544` is never set, this code path is dead.
+                    tig_font_push(tc_red_font);
+                } else {
+                    // Use yellow to highlight option.
+                    tig_font_push(tc_yellow_font);
+                }
+            } else {
+                tig_font_push(tc_white_font);
+            }
         } else {
-            // Use yellow to highlight option.
-            tig_font_push(tc_yellow_font);
+            tig_font_push(tc_white_font);
         }
     } else {
         // Use white font for non-highlighted options.
@@ -573,13 +734,14 @@ void tc_set_option(int index, const char* str)
 
     // Update content rect's width and reposition it if the text in this option
     // is wider than the current width.
-    if (tc_content_rect.width < tc_scaled(dirty_rect.width + TEXT_CONVERSATION_HOR_PADDING * 2)) {
-        tc_content_rect.width = tc_scaled(dirty_rect.width + TEXT_CONVERSATION_HOR_PADDING * 2);
-        tc_content_rect.x = (tc_iso_window_rect.width - tc_content_rect.width) / 2;
+    if (tc_natural_width < tc_scaled(dirty_rect.width + TEXT_CONVERSATION_HOR_PADDING * 2)) {
+        tc_natural_width = SDL_min(tc_scaled(dirty_rect.width + TEXT_CONVERSATION_HOR_PADDING * 2), tc_text_rect.width);
+        tc_update_layout(true);
     }
 
-    // Invalidate the content rect if conversation is currently visible.
-    if (tc_active) {
+    if (tc_use_ui_layer) {
+        tc_ui_sync_buffer();
+    } else if (tc_active) {
         tc_iso_window_invalidate_rect(&tc_content_rect);
     }
 
@@ -620,59 +782,68 @@ int tc_handle_message(TigMessage* msg)
         return -1;
     }
 
-    // REMASTER: The box lives in the world window; mouse messages are in
-    // interface space.
+    // REMASTER: On the interface layer, mouse coordinates are already in exact
+    // interface space; only convert to world space when layered mode is off.
     mouse_x = msg->data.mouse.x;
     mouse_y = msg->data.mouse.y;
-    tig_window_screen_to_world(&mouse_x, &mouse_y);
-
-    // Check if the mouse is within the content rectangle.
-    if (mouse_x < tc_iso_window_rect.x + tc_content_rect.x
-        || mouse_y < tc_iso_window_rect.y + tc_content_rect.y
-        || mouse_x >= tc_iso_window_rect.x + tc_content_rect.x + tc_content_rect.width
-        || mouse_y >= tc_iso_window_rect.y + tc_content_rect.y + tc_content_rect.height) {
-        // Mouse cursor is outside of the text conversation area, clear the
-        // highlighted option.
-        if (tc_highlighted_idx != -1) {
-            tc_set_option(tc_highlighted_idx, tc_options[tc_highlighted_idx]);
-            tc_highlighted_idx = -1;
-        }
-        return -1;
+    if (!tc_use_ui_layer) {
+        tig_window_screen_to_world(&mouse_x, &mouse_y);
     }
 
-    switch (msg->data.mouse.event) {
-    case TIG_MESSAGE_MOUSE_LEFT_BUTTON_DOWN:
-        if (msg->data.mouse.repeat) {
+    {
+        int ox = tc_use_ui_layer ? 0 : tc_iso_window_rect.x;
+        int oy = tc_use_ui_layer ? 0 : tc_iso_window_rect.y;
+
+        // Check if the mouse is within the content rectangle.
+        if (mouse_x < ox + tc_content_rect.x
+            || mouse_y < oy + tc_content_rect.y
+            || mouse_x >= ox + tc_content_rect.x + tc_content_rect.width
+            || mouse_y >= oy + tc_content_rect.y + tc_content_rect.height) {
+            // Mouse cursor is outside of the text conversation area, clear the
+            // highlighted option.
+            if (tc_highlighted_idx != -1) {
+                tc_set_option(tc_highlighted_idx, tc_options[tc_highlighted_idx]);
+                tc_highlighted_idx = -1;
+            }
             return -1;
         }
 
-        // Calculate the option index based on the mouse's vertical position.
-        index = (mouse_y - (tc_iso_window_rect.y + tc_content_rect.y)) / (tc_text_rect.height / TEXT_CONVERSATION_LINES);
-        index = SDL_min(index, TEXT_CONVERSATION_LINES - 1); // REMASTER: enlarged box
-        if (tc_options[index] != NULL) {
-            return index;
-        }
-        return -1;
-    case TIG_MESSAGE_MOUSE_MOVE:
-        // Calculate the option index based on the mouse's vertical position.
-        index = (mouse_y - (tc_iso_window_rect.y + tc_content_rect.y)) / (tc_text_rect.height / TEXT_CONVERSATION_LINES);
-        index = SDL_min(index, TEXT_CONVERSATION_LINES - 1); // REMASTER: enlarged box
+        switch (msg->data.mouse.event) {
+        case TIG_MESSAGE_MOUSE_LEFT_BUTTON_DOWN:
+            if (msg->data.mouse.repeat) {
+                return -1;
+            }
 
-        // Clear the previous highlight if mouse moved to a different option.
-        if (tc_highlighted_idx != index && tc_highlighted_idx != -1) {
-            tc_set_option(tc_highlighted_idx, tc_options[tc_highlighted_idx]);
-        }
+            index = tc_content_rect.height > 0
+                ? ((mouse_y - (oy + tc_content_rect.y)) * TEXT_CONVERSATION_LINES) / tc_content_rect.height
+                : 0;
+            index = SDL_clamp(index, 0, TEXT_CONVERSATION_LINES - 1);
+            if (tc_options[index] != NULL) {
+                return index;
+            }
+            return -1;
+        case TIG_MESSAGE_MOUSE_MOVE:
+            index = tc_content_rect.height > 0
+                ? ((mouse_y - (oy + tc_content_rect.y)) * TEXT_CONVERSATION_LINES) / tc_content_rect.height
+                : 0;
+            index = SDL_clamp(index, 0, TEXT_CONVERSATION_LINES - 1);
 
-        // Highlight the new option if it exists.
-        if (tc_options[index] != NULL) {
-            tc_set_option(index, tc_options[index]);
-            tc_highlighted_idx = index;
-        } else {
-            tc_highlighted_idx = -1;
+            // Clear the previous highlight if mouse moved to a different option.
+            if (tc_highlighted_idx != index && tc_highlighted_idx != -1) {
+                tc_set_option(tc_highlighted_idx, tc_options[tc_highlighted_idx]);
+            }
+
+            // Highlight the new option if it exists.
+            if (tc_options[index] != NULL) {
+                tc_set_option(index, tc_options[index]);
+                tc_highlighted_idx = index;
+            } else {
+                tc_highlighted_idx = -1;
+            }
+            return -1;
+        default:
+            return -1;
         }
-        return -1;
-    default:
-        return -1;
     }
 }
 
@@ -770,18 +941,124 @@ void tc_render_internal(TigRectListNode* node)
     // Switch to render from scratch (text) buffer to window.
     vb_to_win_blt.src_video_buffer = tc_text_video_buffer; // REMASTER: enlarged text
 
-    while (tmp_head != NULL) {
-        vb_to_win_blt.src_rect = &(tmp_head->rect);
+    {
+        bool scaled_down = tc_content_rect.width > 0 && tc_content_rect.height > 0
+            && (tc_content_rect.width < tc_natural_width || tc_content_rect.height < tc_text_rect.height);
+        TigVideoBuffer* win_vb = NULL;
+        TigVideoBufferData src_data;
+        TigVideoBufferData dst_data;
+        uint32_t key_color = tig_color_make(0, 0, 0);
 
-        // Adjust the source rect to window coordinates.
-        src_rect = tmp_head->rect;
-        src_rect.x += tc_content_rect.x;
-        src_rect.y += tc_content_rect.y;
-        tig_window_blit(&vb_to_win_blt);
+        if (scaled_down && tig_window_vbid_get(tc_iso_window_handle, &win_vb) == TIG_OK && win_vb != NULL) {
+            tig_video_buffer_lock(tc_text_video_buffer);
+            tig_video_buffer_lock(win_vb);
+            tig_video_buffer_data(tc_text_video_buffer, &src_data);
+            tig_video_buffer_data(win_vb, &dst_data);
 
-        // Free this node.
-        tmp_node = tmp_head->next;
-        tig_rect_node_destroy(tmp_head);
-        tmp_head = tmp_node;
+            while (tmp_head != NULL) {
+                TigRect r = tmp_head->rect;
+                int dy;
+                int dx;
+                int nat_w = tc_natural_width > 0 ? tc_natural_width : tc_text_rect.width;
+                int nat_h = tc_text_rect.height;
+
+                if (src_data.pixels != NULL && dst_data.pixels != NULL) {
+                    for (dy = r.y; dy < r.y + r.height; dy++) {
+                        int wy = dy + tc_content_rect.y;
+                        int sy0;
+                        int sy1;
+                        uint32_t* drow;
+
+                        if (wy < 0 || wy >= dst_data.height) {
+                            continue;
+                        }
+                        sy0 = (dy * nat_h) / tc_content_rect.height;
+                        sy1 = ((dy + 1) * nat_h + tc_content_rect.height - 1) / tc_content_rect.height;
+                        if (sy1 <= sy0) {
+                            sy1 = sy0 + 1;
+                        }
+                        if (sy1 > src_data.height) {
+                            sy1 = src_data.height;
+                        }
+                        drow = (uint32_t*)((uint8_t*)dst_data.pixels + wy * dst_data.pitch);
+
+                        for (dx = r.x; dx < r.x + r.width; dx++) {
+                            int wx = dx + tc_content_rect.x;
+                            int sx0;
+                            int sx1;
+                            int sy;
+                            int sx;
+                            unsigned int sr = 0;
+                            unsigned int sg = 0;
+                            unsigned int sb = 0;
+                            unsigned int hits = 0;
+                            unsigned int total = 0;
+
+                            if (wx < 0 || wx >= dst_data.width) {
+                                continue;
+                            }
+                            sx0 = (dx * nat_w) / tc_content_rect.width;
+                            sx1 = ((dx + 1) * nat_w + tc_content_rect.width - 1) / tc_content_rect.width;
+                            if (sx1 <= sx0) {
+                                sx1 = sx0 + 1;
+                            }
+                            if (sx1 > src_data.width) {
+                                sx1 = src_data.width;
+                            }
+
+                            for (sy = sy0; sy < sy1; sy++) {
+                                const uint32_t* srow = (const uint32_t*)((const uint8_t*)src_data.pixels + sy * src_data.pitch);
+                                for (sx = sx0; sx < sx1; sx++) {
+                                    uint32_t px = srow[sx];
+                                    total++;
+                                    if (px != key_color) {
+                                        sr += tig_color_get_red(px);
+                                        sg += tig_color_get_green(px);
+                                        sb += tig_color_get_blue(px);
+                                        hits++;
+                                    }
+                                }
+                            }
+
+                            if (hits > 0) {
+                                uint32_t bg = drow[wx];
+                                unsigned int br = tig_color_get_red(bg);
+                                unsigned int bg_g = tig_color_get_green(bg);
+                                unsigned int bb = tig_color_get_blue(bg);
+                                unsigned int fr = sr / hits;
+                                unsigned int fg = sg / hits;
+                                unsigned int fb = sb / hits;
+                                unsigned int or_c = (fr * hits + br * (total - hits)) / total;
+                                unsigned int og_c = (fg * hits + bg_g * (total - hits)) / total;
+                                unsigned int ob_c = (fb * hits + bb * (total - hits)) / total;
+                                drow[wx] = tig_color_make((int)or_c, (int)og_c, (int)ob_c);
+                            }
+                        }
+                    }
+                }
+
+                tmp_node = tmp_head->next;
+                tig_rect_node_destroy(tmp_head);
+                tmp_head = tmp_node;
+            }
+
+            tig_video_buffer_unlock(win_vb);
+            tig_video_buffer_unlock(tc_text_video_buffer);
+        } else {
+            while (tmp_head != NULL) {
+                vb_to_win_blt.src_rect = &(tmp_head->rect);
+
+                // Adjust the source rect to window coordinates.
+                src_rect = tmp_head->rect;
+                src_rect.x += tc_content_rect.x;
+                src_rect.y += tc_content_rect.y;
+                tig_window_blit(&vb_to_win_blt);
+
+                // Free this node.
+                tmp_node = tmp_head->next;
+                tig_rect_node_destroy(tmp_head);
+                tmp_head = tmp_node;
+            }
+        }
     }
 }

@@ -28,6 +28,14 @@ typedef unsigned int TigWindowFlags;
 // below every interface window, instead of being composed into the screen.
 #define TIG_WINDOW_WORLD 0x0100
 
+// REMASTER: Overlay window that passes mouse hit-tests through to windows
+// below it (used for crisp interface-layer speech bubbles).
+#define TIG_WINDOW_CLICK_THROUGH 0x0200
+
+// REMASTER: Transparent interface overlay backed by a subtle translucent dark
+// plate over the world layer (used for crisp interface-layer dialogue options).
+#define TIG_WINDOW_TRANSLUCENT_BG 0x0400
+
 typedef bool (*TigWindowMessageFilterFunc)(TigMessage* msg);
 
 typedef struct TigWindowData {
@@ -134,6 +142,18 @@ void tig_window_screen_size(int* width_ptr, int* height_ptr);
 // REMASTER: Converts a point in interface space (mouse, window frames) to
 // world pixels. Identity when layered rendering is off.
 void tig_window_screen_to_world(int* x_ptr, int* y_ptr);
+
+// REMASTER: Converts a point in world pixels to interface (screen) space.
+// Identity when layered rendering is off.
+void tig_window_world_to_screen(int* x_ptr, int* y_ptr);
+
+// REMASTER: Places a window immediately above bottom/world windows and below
+// HUD bars, panels, and menus.
+int tig_window_move_above_world(tig_window_handle_t window_handle);
+
+// REMASTER: Moves and resizes a window's visible frame within its allocated
+// video buffer bounds, invalidating old and new areas when visible.
+int tig_window_set_rect(tig_window_handle_t window_handle, int x, int y, int width, int height);
 
 #ifdef __cplusplus
 }

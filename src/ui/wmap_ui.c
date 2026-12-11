@@ -297,6 +297,7 @@ static void wmap_zoom_pan_by(WmapInfo* wmap_info, float delta_view_x, float delt
 static void wmap_zoom_sync_offsets(WmapInfo* wmap_info);
 static void wmap_zoom_set_offsets(WmapInfo* wmap_info, float ox, float oy);
 static void wmap_canvas_free_all(void);
+static void wmap_town_canvas_reset(void);
 static void wmap_town_canvas_invalidate_fog(void);
 static void wmap_map_tick(void);
 static void wmap_town_route_start(void);
@@ -948,6 +949,7 @@ void wmap_ui_reset(void)
 
     if (wmap_ui_initialized) {
         wmap_ui_close();
+        wmap_town_canvas_reset(); // REMASTER: drop cached town tiles when loading another save
 
         for (index = 0; index < WMAP_UI_MODE_COUNT; index++) {
             if (wmap_ui_mode_info[index].num_notes != NULL) {
@@ -5074,17 +5076,25 @@ void sub_565F00(TigVideoBuffer* video_buffer, TigRect* rect)
 // continuous canvas with bilinear / supersampled filtering into a reusable
 // view buffer and blits atomically with zero flicker.
 
-#define WMAP_MAP_BAKE_BUDGET_MS 18
+#define WMAP_MAP_BAKE_BUDGET_ACTIVE_MS 8
+#define WMAP_MAP_BAKE_BUDGET_IDLE_MS 12
+#define WMAP_MAP_TICK_MIN_NS 14000000ULL
 #define WMAP_MAP_ZOOM_STEP 1.22f
+#define WMAP_CANVAS_MAX_MIPS 4
 
 typedef struct WmapCanvas {
-    uint32_t* pixels;
+    uint32_t* mips[WMAP_CANVAS_MAX_MIPS];
+    int mip_w[WMAP_CANVAS_MAX_MIPS];
+    int mip_h[WMAP_CANVAS_MAX_MIPS];
+    int num_mips;
     int width;
     int height;
     int scale;
     int map_id;
     int num_tiles;
-    uint8_t* tile_state; // 0 = unbaked, 1 = unexplored, 2 = baked
+    int unbaked_count;
+    int prebake_ring;
+    uint8_t* tile_state; // 0 = unchecked, 1 = unexplored, 2 = fog edge, 3 = fully explored
 } WmapCanvas;
 
 typedef struct WmapZoomState {
@@ -5244,10 +5254,16 @@ static void wmap_zoom_clamp(WmapInfo* wmap_info)
 
 static void wmap_canvas_free(WmapCanvas* canvas)
 {
-    if (canvas->pixels != NULL) {
-        FREE(canvas->pixels);
-        canvas->pixels = NULL;
+    int i;
+    for (i = 0; i < WMAP_CANVAS_MAX_MIPS; i++) {
+        if (canvas->mips[i] != NULL) {
+            FREE(canvas->mips[i]);
+            canvas->mips[i] = NULL;
+        }
+        canvas->mip_w[i] = 0;
+        canvas->mip_h[i] = 0;
     }
+    canvas->num_mips = 0;
     if (canvas->tile_state != NULL) {
         FREE(canvas->tile_state);
         canvas->tile_state = NULL;
@@ -5257,6 +5273,8 @@ static void wmap_canvas_free(WmapCanvas* canvas)
     canvas->scale = 0;
     canvas->map_id = TOWNMAP_NONE;
     canvas->num_tiles = 0;
+    canvas->unbaked_count = 0;
+    canvas->prebake_ring = 0;
 }
 
 static void wmap_canvas_free_all(void)
@@ -5271,16 +5289,29 @@ static void wmap_canvas_free_all(void)
     }
 }
 
-// Called when closing or reopening a town map: explored tiles may have grown
-// since last open, so mark tiles unbaked while reusing the allocated buffer.
+static void wmap_town_canvas_reset(void)
+{
+    wmap_canvas_free(&wmap_town_canvas);
+    wmap_town_zstate.pending_bake = false;
+}
+
+// Called when closing or reopening a town map: explored area may have grown,
+// so re-check unexplored (1) and fog-edge (2) tiles while KEEPING all fully
+// explored (3) baked tiles & mipmaps intact for instant reopen.
 static void wmap_town_canvas_invalidate_fog(void)
 {
+    int i;
+    int unbaked = 0;
     if (wmap_town_canvas.tile_state != NULL) {
-        memset(wmap_town_canvas.tile_state, 0, (size_t)wmap_town_canvas.num_tiles);
+        for (i = 0; i < wmap_town_canvas.num_tiles; i++) {
+            if (wmap_town_canvas.tile_state[i] != 3) {
+                wmap_town_canvas.tile_state[i] = 0;
+                unbaked++;
+            }
+        }
     }
-    if (wmap_town_canvas.pixels != NULL) {
-        memset(wmap_town_canvas.pixels, 0, (size_t)wmap_town_canvas.width * (size_t)wmap_town_canvas.height * sizeof(uint32_t));
-    }
+    wmap_town_canvas.unbaked_count = unbaked;
+    wmap_town_canvas.prebake_ring = 0;
     wmap_town_zstate.pending_bake = false;
 }
 
@@ -5348,13 +5379,18 @@ static void wmap_zoom_step_at(WmapInfo* wmap_info, int wheel_dy, int screen_x, i
     zs->has_anchor = true;
     zs->zoom_target = target;
 
-    // Step immediately so the very first frame feels responsive.
+    // Step immediately at most once per frame so rapid wheel spins coalesce
+    // cleanly without triggering multiple full map redraws inside one frame.
     if (SDL_fabsf(zs->zoom_target - zs->zoom) > 0.001f) {
-        float next_z = zs->zoom + (zs->zoom_target - zs->zoom) * 0.38f;
-        if (SDL_fabsf(zs->zoom_target - next_z) <= 0.003f) {
-            next_z = zs->zoom_target;
+        Uint64 now_ns = SDL_GetTicksNS();
+        if (wmap_zoom_last_ns == 0 || now_ns - wmap_zoom_last_ns >= WMAP_MAP_TICK_MIN_NS) {
+            float next_z = zs->zoom + (zs->zoom_target - zs->zoom) * 0.38f;
+            if (SDL_fabsf(zs->zoom_target - next_z) <= 0.003f) {
+                next_z = zs->zoom_target;
+            }
+            wmap_zoom_last_ns = now_ns;
+            wmap_zoom_apply_value(wmap_info, next_z, (float)zs->anchor_x, (float)zs->anchor_y);
         }
-        wmap_zoom_apply_value(wmap_info, next_z, (float)zs->anchor_x, (float)zs->anchor_y);
     }
 }
 
@@ -5377,25 +5413,35 @@ static void wmap_zoom_pan_by(WmapInfo* wmap_info, float delta_view_x, float delt
     if (SDL_fabsf(wmap_offset_x_of(wmap_info) - old_ox) > 0.01f
         || SDL_fabsf(wmap_offset_y_of(wmap_info) - old_oy) > 0.01f) {
         if (wmap_info->refresh_rect != NULL) {
-            wmap_info->refresh_rect(&(wmap_info->rect));
+            Uint64 now_ns = SDL_GetTicksNS();
+            if (wmap_zoom_last_ns == 0 || now_ns - wmap_zoom_last_ns >= WMAP_MAP_TICK_MIN_NS) {
+                wmap_zoom_last_ns = now_ns;
+                wmap_info->refresh_rect(&(wmap_info->rect));
+            } else if (zs != NULL) {
+                zs->pending_bake = true;
+            }
         }
     }
 }
 
-// Ensures the persistent canvas matches the current map and allocates it once.
+// Ensures the persistent mipmapped canvas matches the current map and allocates
+// it once.
 static bool wmap_canvas_ensure(WmapCanvas* canvas, WmapInfo* wmap_info, bool is_town)
 {
     int map_id = is_town ? wmap_ui_townmap : 1;
     int scale = 1;
     int cw;
     int ch;
+    int lvl;
+    int mw;
+    int mh;
 
     if (wmap_info->map_width <= 0 || wmap_info->map_height <= 0 || wmap_info->num_tiles <= 0) {
         return false;
     }
 
-    // Use 1:1 for all small/medium maps (up to ~6.5M px = 26 MB) and 1:2 for
-    // huge maps (Tarant = 2528x1264 = 12 MB, World Map = 1000x1000 = 4 MB).
+    // Use 1:1 for all small/medium maps (up to ~6.5M px) and 1:2 for huge maps
+    // (Tarant = 2528x1264, World Map = 1000x1000).
     if (!is_town || (int64_t)wmap_info->map_width * (int64_t)wmap_info->map_height > 6500000) {
         scale = 2;
     }
@@ -5403,7 +5449,7 @@ static bool wmap_canvas_ensure(WmapCanvas* canvas, WmapInfo* wmap_info, bool is_
     cw = (wmap_info->map_width + scale - 1) / scale;
     ch = (wmap_info->map_height + scale - 1) / scale;
 
-    if (canvas->pixels != NULL
+    if (canvas->mips[0] != NULL
         && canvas->map_id == map_id
         && canvas->width == cw
         && canvas->height == ch
@@ -5413,11 +5459,29 @@ static bool wmap_canvas_ensure(WmapCanvas* canvas, WmapInfo* wmap_info, bool is_
     }
 
     wmap_canvas_free(canvas);
-    canvas->pixels = (uint32_t*)CALLOC((size_t)cw * (size_t)ch, sizeof(uint32_t));
     canvas->tile_state = (uint8_t*)CALLOC((size_t)wmap_info->num_tiles, sizeof(uint8_t));
-    if (canvas->pixels == NULL || canvas->tile_state == NULL) {
+    if (canvas->tile_state == NULL) {
         wmap_canvas_free(canvas);
         return false;
+    }
+
+    mw = cw;
+    mh = ch;
+    canvas->num_mips = 0;
+    for (lvl = 0; lvl < WMAP_CANVAS_MAX_MIPS; lvl++) {
+        canvas->mips[lvl] = (uint32_t*)CALLOC((size_t)mw * (size_t)mh, sizeof(uint32_t));
+        if (canvas->mips[lvl] == NULL) {
+            wmap_canvas_free(canvas);
+            return false;
+        }
+        canvas->mip_w[lvl] = mw;
+        canvas->mip_h[lvl] = mh;
+        canvas->num_mips = lvl + 1;
+        if (mw <= 256 && mh <= 256) {
+            break;
+        }
+        mw = (mw + 1) >> 1;
+        mh = (mh + 1) >> 1;
     }
 
     canvas->width = cw;
@@ -5425,12 +5489,67 @@ static bool wmap_canvas_ensure(WmapCanvas* canvas, WmapInfo* wmap_info, bool is_
     canvas->scale = scale;
     canvas->map_id = map_id;
     canvas->num_tiles = wmap_info->num_tiles;
+    canvas->unbaked_count = wmap_info->num_tiles;
+    canvas->prebake_ring = 0;
     return true;
 }
 
+// Updates the mipmap pyramid strictly over the dirty tile rectangle `[x0..x1, y0..y1]`.
+static void wmap_canvas_update_mips(WmapCanvas* canvas, int x0, int y0, int x1, int y1)
+{
+    int lvl;
+    uint32_t alpha = tig_color_alpha_mask;
+
+    for (lvl = 1; lvl < canvas->num_mips; lvl++) {
+        const uint32_t* src = canvas->mips[lvl - 1];
+        uint32_t* dst = canvas->mips[lvl];
+        int sw = canvas->mip_w[lvl - 1];
+        int sh = canvas->mip_h[lvl - 1];
+        int dw = canvas->mip_w[lvl];
+        int dh = canvas->mip_h[lvl];
+        int dx0 = x0 >> 1;
+        int dy0 = y0 >> 1;
+        int dx1 = (x1 + 1) >> 1;
+        int dy1 = (y1 + 1) >> 1;
+        int dy;
+        int dx;
+
+        if (dx1 > dw) dx1 = dw;
+        if (dy1 > dh) dy1 = dh;
+
+        for (dy = dy0; dy < dy1; dy++) {
+            int sy0 = dy << 1;
+            int sy1 = sy0 + 1 < sh ? sy0 + 1 : sh - 1;
+            const uint32_t* srow0 = src + (size_t)sy0 * (size_t)sw;
+            const uint32_t* srow1 = src + (size_t)sy1 * (size_t)sw;
+            uint32_t* drow = dst + (size_t)dy * (size_t)dw;
+
+            for (dx = dx0; dx < dx1; dx++) {
+                int sx0 = dx << 1;
+                int sx1 = sx0 + 1 < sw ? sx0 + 1 : sw - 1;
+                uint32_t c00 = srow0[sx0];
+                uint32_t c10 = srow0[sx1];
+                uint32_t c01 = srow1[sx0];
+                uint32_t c11 = srow1[sx1];
+                uint32_t rb = (((c00 & 0x00FF00FFu) + (c10 & 0x00FF00FFu)
+                    + (c01 & 0x00FF00FFu) + (c11 & 0x00FF00FFu) + 0x00020002u) >> 2) & 0x00FF00FFu;
+                uint32_t g = (((c00 & 0x0000FF00u) + (c10 & 0x0000FF00u)
+                    + (c01 & 0x0000FF00u) + (c11 & 0x0000FF00u) + 0x00000200u) >> 2) & 0x0000FF00u;
+                drow[dx] = rb | g | alpha;
+            }
+        }
+
+        x0 = dx0;
+        y0 = dy0;
+        x1 = dx1;
+        y1 = dy1;
+    }
+}
+
 // Bakes one map tile (with exact bilinear fog-of-war on town maps) into the
-// persistent canvas once, then immediately unloads the tile BMP.
-static void wmap_canvas_bake_tile(WmapCanvas* canvas, WmapInfo* wmap_info, bool is_town, bool waitable, int col, int row)
+// persistent mipmapped canvas once, then immediately unloads the tile BMP.
+// Returns true if a BMP was actually loaded from disk/archive, false if skipped.
+static bool wmap_canvas_bake_tile(WmapCanvas* canvas, WmapInfo* wmap_info, bool is_town, bool waitable, int col, int row)
 {
     int idx = col + row * wmap_info->num_hor_tiles;
     WmapTile* entry = &(wmap_info->tiles[idx]);
@@ -5446,35 +5565,36 @@ static void wmap_canvas_bake_tile(WmapCanvas* canvas, WmapInfo* wmap_info, bool 
     int dst_y1 = ((row + 1) * th + s - 1) / s;
     int dx;
     int dy;
-    float tl_r = 255.0f, tl_g = 255.0f, tl_b = 255.0f;
-    float tr_r = 255.0f, tr_g = 255.0f, tr_b = 255.0f;
-    float br_r = 255.0f, br_g = 255.0f, br_b = 255.0f;
-    float bl_r = 255.0f, bl_g = 255.0f, bl_b = 255.0f;
+    int tl_r = 255, tl_g = 255, tl_b = 255;
+    int tr_r = 255, tr_g = 255, tr_b = 255;
+    int br_r = 255, br_g = 255, br_b = 255;
+    int bl_r = 255, bl_g = 255, bl_b = 255;
 
     if (canvas->tile_state[idx] != 0) {
-        return;
+        return false;
     }
 
     if (is_town && !waitable) {
         SDL_zero(fog);
         if (!townmap_tile_blit_info(wmap_ui_townmap, idx, &fog)) {
             canvas->tile_state[idx] = 1;
-            return;
+            if (canvas->unbaked_count > 0) canvas->unbaked_count--;
+            return false;
         }
         if ((fog.flags & TIG_VIDEO_BUFFER_BLIT_BLEND_COLOR_LERP) != 0) {
             has_fog = true;
-            tl_r = (float)tig_color_get_red(fog.lerp_colors[0]);
-            tl_g = (float)tig_color_get_green(fog.lerp_colors[0]);
-            tl_b = (float)tig_color_get_blue(fog.lerp_colors[0]);
-            tr_r = (float)tig_color_get_red(fog.lerp_colors[1]);
-            tr_g = (float)tig_color_get_green(fog.lerp_colors[1]);
-            tr_b = (float)tig_color_get_blue(fog.lerp_colors[1]);
-            br_r = (float)tig_color_get_red(fog.lerp_colors[2]);
-            br_g = (float)tig_color_get_green(fog.lerp_colors[2]);
-            br_b = (float)tig_color_get_blue(fog.lerp_colors[2]);
-            bl_r = (float)tig_color_get_red(fog.lerp_colors[3]);
-            bl_g = (float)tig_color_get_green(fog.lerp_colors[3]);
-            bl_b = (float)tig_color_get_blue(fog.lerp_colors[3]);
+            tl_r = tig_color_get_red(fog.lerp_colors[0]);
+            tl_g = tig_color_get_green(fog.lerp_colors[0]);
+            tl_b = tig_color_get_blue(fog.lerp_colors[0]);
+            tr_r = tig_color_get_red(fog.lerp_colors[1]);
+            tr_g = tig_color_get_green(fog.lerp_colors[1]);
+            tr_b = tig_color_get_blue(fog.lerp_colors[1]);
+            br_r = tig_color_get_red(fog.lerp_colors[2]);
+            br_g = tig_color_get_green(fog.lerp_colors[2]);
+            br_b = tig_color_get_blue(fog.lerp_colors[2]);
+            bl_r = tig_color_get_red(fog.lerp_colors[3]);
+            bl_g = tig_color_get_green(fog.lerp_colors[3]);
+            bl_b = tig_color_get_blue(fog.lerp_colors[3]);
         }
     }
 
@@ -5482,7 +5602,8 @@ static void wmap_canvas_bake_tile(WmapCanvas* canvas, WmapInfo* wmap_info, bool 
         || (entry->flags & 0x1) == 0
         || entry->video_buffer == NULL) {
         canvas->tile_state[idx] = 1;
-        return;
+        if (canvas->unbaked_count > 0) canvas->unbaked_count--;
+        return false;
     }
 
     if (dst_x1 > canvas->width) dst_x1 = canvas->width;
@@ -5492,16 +5613,18 @@ static void wmap_canvas_bake_tile(WmapCanvas* canvas, WmapInfo* wmap_info, bool 
     tig_video_buffer_data(entry->video_buffer, &src_data);
 
     if (src_data.pixels != NULL && src_data.bpp == 32 && src_data.width > 0 && src_data.height > 0) {
+        int tw2 = tw * 2;
+        int th2 = th * 2;
         for (dy = dst_y0; dy < dst_y1; dy++) {
             int sy_base = dy * s - row * th;
-            float fy = ((float)sy_base + 0.5f * (float)s) / (float)th;
-            float left_r = tl_r + (bl_r - tl_r) * fy;
-            float left_g = tl_g + (bl_g - tl_g) * fy;
-            float left_b = tl_b + (bl_b - tl_b) * fy;
-            float right_r = tr_r + (br_r - tr_r) * fy;
-            float right_g = tr_g + (br_g - tr_g) * fy;
-            float right_b = tr_b + (br_b - tr_b) * fy;
-            uint32_t* dst_row = canvas->pixels + (size_t)dy * (size_t)canvas->width;
+            int fy2 = sy_base * 2 + s;
+            int left_r = tl_r + ((bl_r - tl_r) * fy2) / th2;
+            int left_g = tl_g + ((bl_g - tl_g) * fy2) / th2;
+            int left_b = tl_b + ((bl_b - tl_b) * fy2) / th2;
+            int right_r = tr_r + ((br_r - tr_r) * fy2) / th2;
+            int right_g = tr_g + ((br_g - tr_g) * fy2) / th2;
+            int right_b = tr_b + ((br_b - tr_b) * fy2) / th2;
+            uint32_t* dst_row = canvas->mips[0] + (size_t)dy * (size_t)canvas->width;
 
             for (dx = dst_x0; dx < dst_x1; dx++) {
                 int sx_base = dx * s - col * tw;
@@ -5530,114 +5653,64 @@ static void wmap_canvas_bake_tile(WmapCanvas* canvas, WmapInfo* wmap_info, bool 
                 b /= n;
 
                 if (has_fog) {
-                    float fx = ((float)sx_base + 0.5f * (float)s) / (float)tw;
-                    float fr = SDL_clamp(left_r + (right_r - left_r) * fx, 0.0f, 255.0f);
-                    float fg = SDL_clamp(left_g + (right_g - left_g) * fx, 0.0f, 255.0f);
-                    float fb = SDL_clamp(left_b + (right_b - left_b) * fx, 0.0f, 255.0f);
-                    r = (unsigned int)((float)r * fr / 255.0f + 0.5f);
-                    g = (unsigned int)((float)g * fg / 255.0f + 0.5f);
-                    b = (unsigned int)((float)b * fb / 255.0f + 0.5f);
+                    int fx2 = sx_base * 2 + s;
+                    int fr = SDL_clamp(left_r + ((right_r - left_r) * fx2) / tw2, 0, 255);
+                    int fg = SDL_clamp(left_g + ((right_g - left_g) * fx2) / tw2, 0, 255);
+                    int fb = SDL_clamp(left_b + ((right_b - left_b) * fx2) / tw2, 0, 255);
+                    r = (r * (unsigned int)fr + 127u) / 255u;
+                    g = (g * (unsigned int)fg + 127u) / 255u;
+                    b = (b * (unsigned int)fb + 127u) / 255u;
                 }
 
-                dst_row[dx] = tig_color_make(r, g, b);
+                dst_row[dx] = tig_color_make((int)r, (int)g, (int)b);
             }
         }
+        wmap_canvas_update_mips(canvas, dst_x0, dst_y0, dst_x1, dst_y1);
     }
 
     tig_video_buffer_unlock(entry->video_buffer);
     wmTileArtUnloadMode(is_town ? WMAP_UI_MODE_TOWN : WMAP_UI_MODE_WORLD, idx);
-    canvas->tile_state[idx] = 2;
+    canvas->tile_state[idx] = has_fog ? 2 : 3;
+    if (canvas->unbaked_count > 0) canvas->unbaked_count--;
+    return true;
 }
 
-static inline void wmap_canvas_sample_bilinear(const WmapCanvas* canvas, float cx, float cy, float* r_out, float* g_out, float* b_out)
-{
-    int x0 = (int)floorf(cx);
-    int y0 = (int)floorf(cy);
-    float tx = cx - (float)x0;
-    float ty = cy - (float)y0;
-    int x1 = x0 + 1;
-    int y1 = y0 + 1;
-    uint32_t c00;
-    uint32_t c10;
-    uint32_t c01;
-    uint32_t c11;
-    float w00;
-    float w10;
-    float w01;
-    float w11;
-
-    x0 = SDL_clamp(x0, 0, canvas->width - 1);
-    x1 = SDL_clamp(x1, 0, canvas->width - 1);
-    y0 = SDL_clamp(y0, 0, canvas->height - 1);
-    y1 = SDL_clamp(y1, 0, canvas->height - 1);
-
-    c00 = canvas->pixels[(size_t)y0 * (size_t)canvas->width + (size_t)x0];
-    c10 = canvas->pixels[(size_t)y0 * (size_t)canvas->width + (size_t)x1];
-    c01 = canvas->pixels[(size_t)y1 * (size_t)canvas->width + (size_t)x0];
-    c11 = canvas->pixels[(size_t)y1 * (size_t)canvas->width + (size_t)x1];
-
-    w00 = (1.0f - tx) * (1.0f - ty);
-    w10 = tx * (1.0f - ty);
-    w01 = (1.0f - tx) * ty;
-    w11 = tx * ty;
-
-    *r_out = (float)tig_color_get_red(c00) * w00 + (float)tig_color_get_red(c10) * w10
-        + (float)tig_color_get_red(c01) * w01 + (float)tig_color_get_red(c11) * w11;
-    *g_out = (float)tig_color_get_green(c00) * w00 + (float)tig_color_get_green(c10) * w10
-        + (float)tig_color_get_green(c01) * w01 + (float)tig_color_get_green(c11) * w11;
-    *b_out = (float)tig_color_get_blue(c00) * w00 + (float)tig_color_get_blue(c10) * w10
-        + (float)tig_color_get_blue(c01) * w01 + (float)tig_color_get_blue(c11) * w11;
-}
-
-// Bakes any unbaked visible tiles (expanding from viewport center outward so
-// there are never sweeping black bands) and renders the continuous canvas into
-// `dirty_rect` in a single atomic blit.
-static void wmap_canvas_render(WmapInfo* wmap_info, bool is_town, TigRect* bounds, TigRect* dirty_rect)
+// Progressively pre-bakes tiles outward from the current viewport center across
+// the entire map (even while at 1.0x zoom), so zooming out is immediate with
+// zero slow creeping black regions. Returns true if any tile BMP was baked.
+static bool wmap_canvas_prebake_step(WmapInfo* wmap_info, bool is_town, Uint64 budget_ms)
 {
     WmapCanvas* canvas = is_town ? &wmap_town_canvas : &wmap_world_canvas;
-    WmapZoomState* zs = wmap_zstate_of(wmap_info);
     float zoom = wmap_zoom_of(wmap_info);
     float ox = wmap_offset_x_of(wmap_info);
     float oy = wmap_offset_y_of(wmap_info);
     bool waitable = is_town ? townmap_is_waitable(wmap_ui_townmap) : true;
-    int min_col;
-    int min_row;
-    int max_col;
-    int max_row;
     int center_col;
     int center_row;
     int max_ring;
     int ring;
-    Uint64 start_ms = SDL_GetTicks();
-    TigRect clipped;
-    TigRect src_rect;
-    TigWindowBlitInfo win_blit;
-    TigVideoBufferData dst_data;
+    Uint64 start_ms;
+    bool baked_any = false;
+    int skipped = 0;
 
-    if (!wmap_canvas_ensure(canvas, wmap_info, is_town)) {
-        return;
+    if (!wmap_canvas_ensure(canvas, wmap_info, is_town) || canvas->unbaked_count <= 0) {
+        return false;
     }
 
-    min_col = SDL_clamp((int)floorf(ox / (float)wmap_info->tile_width), 0, wmap_info->num_hor_tiles - 1);
-    min_row = SDL_clamp((int)floorf(oy / (float)wmap_info->tile_height), 0, wmap_info->num_vert_tiles - 1);
-    max_col = SDL_clamp((int)floorf((ox + (float)bounds->width * zoom) / (float)wmap_info->tile_width), 0, wmap_info->num_hor_tiles - 1);
-    max_row = SDL_clamp((int)floorf((oy + (float)bounds->height * zoom) / (float)wmap_info->tile_height), 0, wmap_info->num_vert_tiles - 1);
+    center_col = SDL_clamp((int)floorf((ox + (float)wmap_info->rect.width * zoom * 0.5f) / (float)wmap_info->tile_width),
+        0, wmap_info->num_hor_tiles - 1);
+    center_row = SDL_clamp((int)floorf((oy + (float)wmap_info->rect.height * zoom * 0.5f) / (float)wmap_info->tile_height),
+        0, wmap_info->num_vert_tiles - 1);
+    max_ring = SDL_max(SDL_max(center_col, wmap_info->num_hor_tiles - 1 - center_col),
+        SDL_max(center_row, wmap_info->num_vert_tiles - 1 - center_row));
 
-    center_col = (min_col + max_col) / 2;
-    center_row = (min_row + max_row) / 2;
-    max_ring = SDL_max(SDL_max(center_col - min_col, max_col - center_col),
-        SDL_max(center_row - min_row, max_row - center_row));
+    start_ms = SDL_GetTicks();
 
-    if (zs != NULL) {
-        zs->pending_bake = false;
-    }
-
-    // Bake newly revealed tiles expanding from the center outward.
-    for (ring = 0; ring <= max_ring; ring++) {
-        int r0 = SDL_max(min_row, center_row - ring);
-        int r1 = SDL_min(max_row, center_row + ring);
-        int c0 = SDL_max(min_col, center_col - ring);
-        int c1 = SDL_min(max_col, center_col + ring);
+    for (ring = canvas->prebake_ring; ring <= max_ring; ring++) {
+        int r0 = SDL_max(0, center_row - ring);
+        int r1 = SDL_min(wmap_info->num_vert_tiles - 1, center_row + ring);
+        int c0 = SDL_max(0, center_col - ring);
+        int c1 = SDL_min(wmap_info->num_hor_tiles - 1, center_col + ring);
         int r;
         int c;
 
@@ -5650,13 +5723,96 @@ static void wmap_canvas_render(WmapInfo* wmap_info, bool is_town, TigRect* bound
                 }
                 idx = c + r * wmap_info->num_hor_tiles;
                 if (canvas->tile_state[idx] == 0) {
-                    if (SDL_GetTicks() - start_ms >= WMAP_MAP_BAKE_BUDGET_MS) {
-                        if (zs != NULL) {
-                            zs->pending_bake = true;
+                    if (wmap_canvas_bake_tile(canvas, wmap_info, is_town, waitable, c, r)) {
+                        baked_any = true;
+                        if (SDL_GetTicks() - start_ms >= budget_ms) {
+                            canvas->prebake_ring = ring;
+                            return baked_any;
                         }
-                        goto bake_done;
+                    } else if ((++skipped & 127) == 0 && SDL_GetTicks() - start_ms >= budget_ms) {
+                        canvas->prebake_ring = ring;
+                        return baked_any;
                     }
-                    wmap_canvas_bake_tile(canvas, wmap_info, is_town, waitable, c, r);
+                }
+            }
+        }
+        canvas->prebake_ring = ring + 1;
+    }
+
+    canvas->unbaked_count = 0;
+    return baked_any;
+}
+
+// Bakes any unbaked visible tiles within a tight per-frame budget and renders
+// the optimal mipmap level via fast 16.16 fixed-point SWAR bilinear sampling.
+static void wmap_canvas_render(WmapInfo* wmap_info, bool is_town, TigRect* bounds, TigRect* dirty_rect)
+{
+    WmapCanvas* canvas = is_town ? &wmap_town_canvas : &wmap_world_canvas;
+    WmapZoomState* zs = wmap_zstate_of(wmap_info);
+    float zoom = wmap_zoom_of(wmap_info);
+    float ox = wmap_offset_x_of(wmap_info);
+    float oy = wmap_offset_y_of(wmap_info);
+    bool waitable = is_town ? townmap_is_waitable(wmap_ui_townmap) : true;
+    bool active_motion = (zs != NULL && SDL_fabsf(zs->zoom_target - zs->zoom) > 0.001f) || wmap_drag_active;
+    Uint64 budget_ms = active_motion ? WMAP_MAP_BAKE_BUDGET_ACTIVE_MS : WMAP_MAP_BAKE_BUDGET_IDLE_MS;
+    TigRect clipped;
+    TigRect src_rect;
+    TigWindowBlitInfo win_blit;
+    TigVideoBufferData dst_data;
+
+    if (!wmap_canvas_ensure(canvas, wmap_info, is_town)) {
+        return;
+    }
+
+    if (zs != NULL) {
+        zs->pending_bake = false;
+    }
+
+    if (canvas->unbaked_count > 0) {
+        int min_col = SDL_clamp((int)floorf(ox / (float)wmap_info->tile_width), 0, wmap_info->num_hor_tiles - 1);
+        int min_row = SDL_clamp((int)floorf(oy / (float)wmap_info->tile_height), 0, wmap_info->num_vert_tiles - 1);
+        int max_col = SDL_clamp((int)floorf((ox + (float)bounds->width * zoom) / (float)wmap_info->tile_width), 0, wmap_info->num_hor_tiles - 1);
+        int max_row = SDL_clamp((int)floorf((oy + (float)bounds->height * zoom) / (float)wmap_info->tile_height), 0, wmap_info->num_vert_tiles - 1);
+        int center_col = (min_col + max_col) / 2;
+        int center_row = (min_row + max_row) / 2;
+        int max_ring = SDL_max(SDL_max(center_col - min_col, max_col - center_col),
+            SDL_max(center_row - min_row, max_row - center_row));
+        Uint64 start_ms = SDL_GetTicks();
+        int ring;
+        int skipped = 0;
+
+        // Bake newly revealed visible tiles expanding from the center outward.
+        for (ring = 0; ring <= max_ring; ring++) {
+            int r0 = SDL_max(min_row, center_row - ring);
+            int r1 = SDL_min(max_row, center_row + ring);
+            int c0 = SDL_max(min_col, center_col - ring);
+            int c1 = SDL_min(max_col, center_col + ring);
+            int r;
+            int c;
+
+            for (r = r0; r <= r1; r++) {
+                for (c = c0; c <= c1; c++) {
+                    int idx;
+                    if (ring > 0 && r > r0 && r < r1 && c > c0 && c < c1) {
+                        c = c1 - 1;
+                        continue;
+                    }
+                    idx = c + r * wmap_info->num_hor_tiles;
+                    if (canvas->tile_state[idx] == 0) {
+                        if (wmap_canvas_bake_tile(canvas, wmap_info, is_town, waitable, c, r)) {
+                            if (SDL_GetTicks() - start_ms >= budget_ms) {
+                                if (zs != NULL) {
+                                    zs->pending_bake = true;
+                                }
+                                goto bake_done;
+                            }
+                        } else if ((++skipped & 127) == 0 && SDL_GetTicks() - start_ms >= budget_ms) {
+                            if (zs != NULL) {
+                                zs->pending_bake = true;
+                            }
+                            goto bake_done;
+                        }
+                    }
                 }
             }
         }
@@ -5695,17 +5851,52 @@ bake_done:
         int vy0 = clipped.y - bounds->y;
         int vx1 = vx0 + clipped.width;
         int vy1 = vy0 + clipped.height;
-        float inv_scale = 1.0f / (float)canvas->scale;
-        float step = zoom * inv_scale;
+        int lvl = 0;
+        float mip_scale = (float)canvas->scale;
+        const uint32_t* mip_pix;
+        int mw;
+        int mh;
+        float inv_scale;
         float map_w = (float)wmap_info->map_width;
         float map_h = (float)wmap_info->map_height;
         uint32_t black = tig_color_make(0, 0, 0);
+        uint32_t alpha = tig_color_alpha_mask;
+        int in_vx0;
+        int in_vx1;
+        int step_x_fp;
+        int base_cx_fp;
+        int max_x_fp;
+        int max_y_fp;
         int vy;
-        int vx;
+
+        // Pick the mip level where 1 view pixel covers <= 1.5 mip texels.
+        while (lvl + 1 < canvas->num_mips && (zoom / mip_scale) > 1.5f) {
+            lvl++;
+            mip_scale *= 2.0f;
+        }
+        mip_pix = canvas->mips[lvl];
+        mw = canvas->mip_w[lvl];
+        mh = canvas->mip_h[lvl];
+        inv_scale = 1.0f / mip_scale;
+        max_x_fp = (mw - 1) << 16;
+        max_y_fp = (mh - 1) << 16;
+
+        // Precompute the horizontal in-bounds span `[in_vx0, in_vx1)` once so
+        // the inner pixel loop has zero bounds checks and zero float math.
+        in_vx0 = (int)ceilf((-ox) / zoom - 0.5f);
+        in_vx1 = (int)floorf((map_w - ox) / zoom - 0.5f) + 1;
+        if (in_vx0 < vx0) in_vx0 = vx0;
+        if (in_vx0 > vx1) in_vx0 = vx1;
+        if (in_vx1 < in_vx0) in_vx1 = in_vx0;
+        if (in_vx1 > vx1) in_vx1 = vx1;
+
+        step_x_fp = (int)floorf(zoom * inv_scale * 65536.0f + 0.5f);
+        base_cx_fp = (int)floorf(((ox + ((float)in_vx0 + 0.5f) * zoom) * inv_scale - 0.5f) * 65536.0f + 0.5f);
 
         for (vy = vy0; vy < vy1; vy++) {
             float my = oy + ((float)vy + 0.5f) * zoom;
             uint32_t* row_ptr = (uint32_t*)((uint8_t*)dst_data.pixels + vy * dst_data.pitch);
+            int vx;
 
             if (my < 0.0f || my >= map_h) {
                 for (vx = vx0; vx < vx1; vx++) {
@@ -5714,41 +5905,74 @@ bake_done:
                 continue;
             }
 
+            for (vx = vx0; vx < in_vx0; vx++) {
+                row_ptr[vx] = black;
+            }
+
             {
-                float cy = my * inv_scale - 0.5f;
-                for (vx = vx0; vx < vx1; vx++) {
-                    float mx = ox + ((float)vx + 0.5f) * zoom;
-                    float cx;
-                    float r;
-                    float g;
-                    float b;
+                int cy_fp = (int)floorf((my * inv_scale - 0.5f) * 65536.0f + 0.5f);
+                int y0;
+                int y1;
+                uint32_t fy;
+                uint32_t ify;
+                const uint32_t* row0;
+                const uint32_t* row1;
+                int cx_fp = base_cx_fp;
 
-                    if (mx < 0.0f || mx >= map_w) {
-                        row_ptr[vx] = black;
-                        continue;
-                    }
+                if (cy_fp < 0) cy_fp = 0;
+                if (cy_fp > max_y_fp) cy_fp = max_y_fp;
+                y0 = cy_fp >> 16;
+                y1 = y0 + 1 < mh ? y0 + 1 : mh - 1;
+                fy = (uint32_t)((cy_fp >> 8) & 0xFF);
+                ify = 256u - fy;
+                row0 = mip_pix + (size_t)y0 * (size_t)mw;
+                row1 = mip_pix + (size_t)y1 * (size_t)mw;
 
-                    cx = mx * inv_scale - 0.5f;
-                    if (step <= 1.55f) {
-                        wmap_canvas_sample_bilinear(canvas, cx, cy, &r, &g, &b);
-                    } else {
-                        // 4-tap rotated supersampling keeps zoomed-out roads and
-                        // buildings crisp and free of shimmer or seam artifacts.
-                        float o = step * 0.25f;
-                        float r0, g0, b0, r1, g1, b1, r2, g2, b2, r3, g3, b3;
-                        wmap_canvas_sample_bilinear(canvas, cx - o, cy - o * 0.5f, &r0, &g0, &b0);
-                        wmap_canvas_sample_bilinear(canvas, cx + o, cy + o * 0.5f, &r1, &g1, &b1);
-                        wmap_canvas_sample_bilinear(canvas, cx + o * 0.5f, cy - o, &r2, &g2, &b2);
-                        wmap_canvas_sample_bilinear(canvas, cx - o * 0.5f, cy + o, &r3, &g3, &b3);
-                        r = (r0 + r1 + r2 + r3) * 0.25f;
-                        g = (g0 + g1 + g2 + g3) * 0.25f;
-                        b = (b0 + b1 + b2 + b3) * 0.25f;
-                    }
-                    row_ptr[vx] = tig_color_make(
-                        (unsigned int)SDL_clamp(r + 0.5f, 0.0f, 255.0f),
-                        (unsigned int)SDL_clamp(g + 0.5f, 0.0f, 255.0f),
-                        (unsigned int)SDL_clamp(b + 0.5f, 0.0f, 255.0f));
+                for (vx = in_vx0; vx < in_vx1; vx++) {
+                    int cf = cx_fp;
+                    int x0;
+                    int x1;
+                    uint32_t fx;
+                    uint32_t ifx;
+                    uint32_t c00;
+                    uint32_t c10;
+                    uint32_t c01;
+                    uint32_t c11;
+                    uint32_t rb0;
+                    uint32_t g0;
+                    uint32_t rb1;
+                    uint32_t g1;
+                    uint32_t rb;
+                    uint32_t g;
+
+                    if (cf < 0) cf = 0;
+                    else if (cf > max_x_fp) cf = max_x_fp;
+
+                    x0 = cf >> 16;
+                    x1 = x0 + 1 < mw ? x0 + 1 : mw - 1;
+                    fx = (uint32_t)((cf >> 8) & 0xFF);
+                    ifx = 256u - fx;
+
+                    c00 = row0[x0];
+                    c10 = row0[x1];
+                    c01 = row1[x0];
+                    c11 = row1[x1];
+
+                    rb0 = (((c00 & 0x00FF00FFu) * ifx + (c10 & 0x00FF00FFu) * fx) >> 8) & 0x00FF00FFu;
+                    g0 = (((c00 & 0x0000FF00u) * ifx + (c10 & 0x0000FF00u) * fx) >> 8) & 0x0000FF00u;
+                    rb1 = (((c01 & 0x00FF00FFu) * ifx + (c11 & 0x00FF00FFu) * fx) >> 8) & 0x00FF00FFu;
+                    g1 = (((c01 & 0x0000FF00u) * ifx + (c11 & 0x0000FF00u) * fx) >> 8) & 0x0000FF00u;
+
+                    rb = ((rb0 * ify + rb1 * fy) >> 8) & 0x00FF00FFu;
+                    g = ((g0 * ify + g1 * fy) >> 8) & 0x0000FF00u;
+                    row_ptr[vx] = rb | g | alpha;
+
+                    cx_fp += step_x_fp;
                 }
+            }
+
+            for (vx = in_vx1; vx < vx1; vx++) {
+                row_ptr[vx] = black;
             }
         }
     }
@@ -5768,14 +5992,44 @@ bake_done:
     tig_window_blit(&win_blit);
 }
 
-// Called every frame while the map is open: glides smooth zoom toward its
-// target anchored under the cursor and finishes any pending tile baking.
+// Called at most once per ~60 Hz frame while the map is open: glides smooth
+// zoom toward its target anchored under the cursor and pre-bakes tiles in the
+// background so zooming out is immediate and black-free.
 static void wmap_map_tick(void)
 {
     WmapInfo* wmap_info;
     WmapZoomState* zs;
-    Uint64 now_ns = SDL_GetTicksNS();
-    float dt = wmap_zoom_last_ns != 0
+    WmapCanvas* canvas;
+    bool is_town;
+    bool needs_zoom;
+    bool needs_prebake;
+    Uint64 now_ns;
+    float dt;
+
+    if (wmap_ui_mode != WMAP_UI_MODE_TOWN && wmap_ui_mode != WMAP_UI_MODE_WORLD) {
+        return;
+    }
+
+    is_town = (wmap_ui_mode == WMAP_UI_MODE_TOWN);
+    wmap_info = &(wmap_ui_mode_info[wmap_ui_mode]);
+    zs = wmap_zstate_of(wmap_info);
+    canvas = is_town ? &wmap_town_canvas : &wmap_world_canvas;
+    if (zs == NULL || wmap_info->refresh_rect == NULL) {
+        return;
+    }
+
+    needs_zoom = SDL_fabsf(zs->zoom_target - zs->zoom) > 0.001f;
+    needs_prebake = (canvas->mips[0] == NULL || canvas->unbaked_count > 0);
+    if (!needs_zoom && !zs->pending_bake && !needs_prebake) {
+        return;
+    }
+
+    now_ns = SDL_GetTicksNS();
+    if (wmap_zoom_last_ns != 0 && now_ns - wmap_zoom_last_ns < WMAP_MAP_TICK_MIN_NS) {
+        return;
+    }
+
+    dt = wmap_zoom_last_ns != 0
         ? (float)(now_ns - wmap_zoom_last_ns) * 1e-9f
         : 0.016f;
     wmap_zoom_last_ns = now_ns;
@@ -5783,17 +6037,7 @@ static void wmap_map_tick(void)
         dt = 0.1f;
     }
 
-    if (wmap_ui_mode != WMAP_UI_MODE_TOWN && wmap_ui_mode != WMAP_UI_MODE_WORLD) {
-        return;
-    }
-
-    wmap_info = &(wmap_ui_mode_info[wmap_ui_mode]);
-    zs = wmap_zstate_of(wmap_info);
-    if (zs == NULL || wmap_info->refresh_rect == NULL) {
-        return;
-    }
-
-    if (SDL_fabsf(zs->zoom_target - zs->zoom) > 0.001f) {
+    if (needs_zoom) {
         float alpha = 1.0f - SDL_expf(-18.0f * dt);
         float next_z = zs->zoom + (zs->zoom_target - zs->zoom) * alpha;
         float ax = zs->has_anchor ? (float)zs->anchor_x : (float)wmap_info->rect.width * 0.5f;
@@ -5805,9 +6049,16 @@ static void wmap_map_tick(void)
         return;
     }
 
-    if (zs->pending_bake && zs->zoom > 1.001f) {
+    if (zs->pending_bake) {
         zs->pending_bake = false;
         wmap_info->refresh_rect(&(wmap_info->rect));
+        return;
+    }
+
+    if (needs_prebake) {
+        if (wmap_canvas_prebake_step(wmap_info, is_town, WMAP_MAP_BAKE_BUDGET_IDLE_MS) && zs->zoom > 1.001f) {
+            wmap_info->refresh_rect(&(wmap_info->rect));
+        }
     }
 }
 
