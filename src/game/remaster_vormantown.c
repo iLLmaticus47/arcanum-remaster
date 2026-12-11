@@ -1,7 +1,7 @@
 // REMASTER: Module integration (Vormantown, Dusty Dunes, Time, Hellgate,
 // Buried Secrets, Lost Dungeon of Souls), game side.
 //
-// Enemy scaling: the modules were made for multiplayer parties or new
+// Enemy scaling: the modules were made as games of their own, some for new
 // characters, and in the single-player campaign the player may come at any
 // level. A module is scaled to the player's level on the first arrival in it,
 // and stays at that level: the player outgrows it as in any other place. The
@@ -46,8 +46,7 @@
 
 // The integrated module maps whose enemies are scaled, by maplist.mes name,
 // with the module each belongs to (its level variable is 1990 + module).
-// Dusty Dunes was made for a new level 1 character, Time for a low-level one,
-// Hellgate, Buried Secrets and Lost Dungeon of Souls for multiplayer parties.
+// Dusty Dunes was made for a new level 1 character, Time for a low-level one.
 typedef struct RemasterModuleMap {
     const char* name;
     int module;
@@ -150,7 +149,7 @@ static void remaster_vormantown_scale(int64_t obj, int old_level, int new_level)
 }
 
 // Returns the level enemies are raised to, or 0 when there is no scaling: not
-// on a module map, in a multiplayer game, or without a player yet. On the
+// on a module map, in a network game, or without a player yet. On the
 // first arrival in a module it is the player's level, kept from then on.
 static int remaster_vormantown_target_level(void)
 {

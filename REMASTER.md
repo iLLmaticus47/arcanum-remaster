@@ -268,7 +268,7 @@ still change, and more are planned (graphics, interface and quality of life).
 
 ## Vormantown integration (work in progress)
 
-Goal: bring the Vormantown multiplayer module into the single-player campaign as an optional
+Goal: bring the Vormantown extra module into the single-player campaign as an optional
 side area, reached by ship from the Tarant docks, with saves staying compatible both ways. The
 module's map, scripts and dialogues are converted to Arcanum numbering by two tools. Nothing
 from the game data is in this repository: the tools read the user's own `Vormantown.dat`.
@@ -286,7 +286,7 @@ Renumbering (only what would collide with Arcanum; everything else keeps its num
 
 Kept: scripts and dialogues 1-46 (Arcanum's start at 1000), global flags 1-12, PC flags
 10-39, factions 19-21 ("Monsters Set" in both), sound and light schemes (same lists). The
-map has no monster generators, tile scripts or sector scripts. Scripts 997-999 (multiplayer
+map has no monster generators, tile scripts or sector scripts. Scripts 997-999 (the module's
 end slides, death and credits) are left out. Quests 2 and 3, tested by a few Vormantown
 lines, are no quests at all (Arcanum's are 1000-1999), so those tests keep their original
 result.
@@ -398,7 +398,7 @@ Way in and way out (also done by `Convert-VormantownData.ps1`):
   late in the story) the trap door takes the player down to 1651,73, and without it the
   player stays put.
 
-Ending: in multiplayer, Oren Vorman's death (script 46) queued three slides and ended the game
+Ending: in the module, Oren Vorman's death (script 46) queued three slides and ended the game
 (`SAT_END_GAME_AND_PLAY_SLIDES`). In the campaign the slides play and the game goes on:
 
 - New script action `SAT_REMASTER_PLAY_SLIDES` (1000, after the last original action, so no
@@ -412,14 +412,14 @@ Ending: in multiplayer, Oren Vorman's death (script 46) queued three slides and 
   window under the 800x600 slides covers the map on larger screens. The map's sound schemes
   stop while the slides play and come back after (`gsound_schemes_pause`/`_resume`).
 - The converter rebuilds script 46 as QUEUE_SLIDE 100, 101, 102, PLAY_SLIDES, RETURN_AND_SKIP
-  (it checks that the original is the 2-line multiplayer ending first), appends slides 100-102
+  (it checks that the original is the module's 2-line ending first), appends slides 100-102
   to Arcanum's `rules\slide.mes` (Arcanum's own are 0-55) and copies the three Vormantown
   images as `slide\vt_*.bmp`: Arcanum has its own `batescastle.bmp`. The voice file
   `10second.mp3` is Arcanum's.
 - Script 46 also sets global flag 62 (Oren is dead), at its line 4, so
   `ARCANUM_DEV_SCRIPT=46:4` sets it alone in a save where Oren died before this change.
 
-Aftermath: the multiplayer game ended with Oren, so nobody had a word for afterwards, and
+Aftermath: the module ended with Oren, so nobody had a word for afterwards, and
 Shackleford kept floating his line from before the basement ("I hope you find out what is
 going on..."). Now (`Convert-VormantownData.ps1`, "Aftermath"):
 
@@ -434,7 +434,7 @@ going on..."). Now (`Convert-VormantownData.ps1`, "Aftermath"):
   files changed in the archive. The save test passes for all 12 saves against a reference made
   with the previous archive.
 
-Enemy scaling (`src/game/remaster_vormantown.c`): Vormantown was made for a multiplayer party,
+Enemy scaling (`src/game/remaster_vormantown.c`): Vormantown was made as a module of its own,
 and the player may come at any level. Every living enemy below the player's level is raised to
 it (since changed: see "Module level" below): when the player arrives on the map
 (`teleport_process`), on a level gained there (`level_recalc`), and as each sector loads (`sector_load_game`), since enemies kept in sector
@@ -443,7 +443,7 @@ files are in memory only with their sector (on arrival: 201 from the map's mobil
 or machine and follows nobody. It gets the level itself (hit points with it), +1 strength
 per 4 levels, +1 dexterity per 6 and +1 point of melee, dodge, bow and throwing per 3, where
 the key stat allows it. Checked with a level 11 character: 234 enemies raised, e.g. level 3 to
-11 with strength 3 to 5 and hit points 20 to 40. Nothing happens in multiplayer or on other
+11 with strength 3 to 5 and hit points 20 to 40. Nothing happens in a network game or on other
 maps. The changes are ordinary object fields, kept in the save like any other.
 
 Priscilla Penn: the original data already lets the player hire her for 100 coin (dialogue line

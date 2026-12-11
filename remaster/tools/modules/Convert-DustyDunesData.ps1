@@ -31,7 +31,7 @@
     slide         103 (new)   Dusty Dunes' credits, shown by its ending
 
   Quest 1000 is the module template's placeholder and is left out, as are
-  scripts 997-999 (multiplayer end slides, death, credits) and 1000 (an
+  scripts 997-999 (the module's end slides, death, credits) and 1000 (an
   unused copy of script 1), and the unused maps map1 and shopmap.
 
   Way in: the ship captain's "far ports" branch (added for Vormantown) also
@@ -225,7 +225,7 @@ Write-Out $laelaScrName $laelaScr
 "${laelaScrName}: talking to Laela plays the Stanford/Payne scene (script 136, copied to line $base)"
 
 # --- Ending ------------------------------------------------------------------
-# Script 35 (now 135) ended the multiplayer game with "The End". In the
+# Script 35 (now 135) ended the module with "The End". In the
 # campaign it shows the module's credits once (flag 32) and the game goes on.
 
 $endName = Get-NewName 'scr\00035_endgame.scr'

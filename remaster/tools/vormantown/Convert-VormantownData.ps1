@@ -17,7 +17,7 @@
     townmaps      1-11        -> 145-155 (townmap.mes)
 
   Script and dialogue numbers (1-46), global flags (1-12) and PC flags (10-39)
-  do not collide with Arcanum's and are kept. Scripts 997-999 (multiplayer end
+  do not collide with Arcanum's and are kept. Scripts 997-999 (the module's end
   slides, death, credits) are left out.
 
   Message files are written as Arcanum's own file with the Vormantown entries
@@ -375,7 +375,7 @@ Repair-DialogLine 'dlg\00027priscilla_penn.dlg' 226 '278' '263' 'jo 0 281' 'jo 0
 
 # --- Ending ------------------------------------------------------------------
 # Oren Vorman's death (script 45) calls script 46 ten seconds later, which in
-# multiplayer ends the game with Vormantown's three slides (queued by its
+# the module ends the game with Vormantown's three slides (queued by its
 # script 997, which is left out). In the campaign that would end Arcanum, so
 # script 46 queues the same slides itself and shows them with the remaster's
 # SAT_REMASTER_PLAY_SLIDES, after which the game goes on. The slides join
@@ -441,7 +441,7 @@ Write-Out 'rules\slide.mes' $slideMes
 "scr\00046end_game.scr: slides 100-102 shown in game, flag $orenDeadFlag set, the game goes on"
 
 # --- Aftermath: Shackleford's reward -----------------------------------------
-# In multiplayer the game ended with Oren, so nobody in Vormantown has a word
+# In the module the game ended with Oren, so nobody in Vormantown has a word
 # for afterwards: Shackleford keeps floating his line from before the
 # basement (424) to a player who has the key (PC flag 19). Now, once Oren is
 # dead (flag 62), he opens a new talk instead: what happened, then 2000 gold
