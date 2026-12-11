@@ -110,6 +110,7 @@ dresses, copper and wooden rings).
 | Tempered Shield | shield | "best Neutral shield" |
 | Nature's Wrath Helm | helmet | "best magic helmet" |
 | Enchanted War Boots | boots | "best boots" |
+| Iron Clan Armor | body armor | "the most impressive armor in Arcanum" (AC 45, DR +50) for a Tech character; was divine, lowered: Neutral and Magick characters have better body armor, and only small races (dwarf, gnome, halfling) can wear it |
 
 **Divine**: the end-game items only.
 
@@ -117,7 +118,6 @@ dresses, copper and wooden rings).
 |---|---|---|
 | Torian Kel's Ancestral Sword | sword | end-game unique sword |
 | Kryggird's Falchion | sword | "epic, end-game Neutral weapon", unique |
-| Iron Clan Armor | body armor | "the most impressive armor in Arcanum" (AC 45, DR +50), one copy in the Iron Clan stronghold |
 
 **Other decisions**
 - Small and Large sizes of an armor share the tier of the normal size.
@@ -776,12 +776,13 @@ Generated from `remaster/data/rarity.ini`.
 | 6172 | Void Sword | Weapon |
 | 31187 | Witch's Dagger | Weapon |
 
-### Legendary (16)
+### Legendary (17)
 
 | ID | Name | Kind |
 |---|---|---|
 | 30474 | Amulet of K'an-el | Armor |
 | 30967 | Amulet of N'Tala | Armor |
+| 31174 | Iron Clan Armor | Armor |
 | 8174 | Enchanted War Boots | Armor |
 | 30818 | Nature's Wrath Helm | Armor |
 | 31212 | Screaming Shield | Armor |
@@ -797,10 +798,9 @@ Generated from `remaster/data/rarity.ini`.
 | 30022 | Sword of Baltar | Weapon |
 | 31032 | The Bangellian Scourge | Weapon |
 
-### Divine (3)
+### Divine (2)
 
 | ID | Name | Kind |
 |---|---|---|
-| 31174 | Iron Clan Armor | Armor |
 | 30924 | Kryggird's Falchion | Weapon |
 | 30913 | Torian Kel's Ancestral Sword | Weapon |

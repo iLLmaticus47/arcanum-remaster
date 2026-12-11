@@ -145,6 +145,9 @@ source (32-bit).
   description on the save's map into the player's inventory, as picking it up would, so the
   item leaves its place in the world. It runs before `ARCANUM_DEV_TELEPORT`: teleport to the
   item's map and quick save, then load that save with TAKE and a teleport back.
+  `ARCANUM_DEV_PUT=<description>,<x>,<y>` is the reverse: it moves the player's item into
+  the container or NPC at x,y (used to put the Iron Clan Armor back in its chest in Iron
+  Clan HQ, 5064 at 80,118, after it was lowered from divine to legendary).
 - Forgiving item drop: a dragged item goes where its picture is (rounded to the nearest cells)
   or to the nearest free spot around it, instead of only the cell under the cursor tip.
   Paperdoll and hotkey slots work as before.

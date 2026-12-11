@@ -975,6 +975,8 @@ bool remaster_vtconvert(const char* src_dir, const char* dst_dir, const char* re
 // `ARCANUM_DEV_TAKE=<description>` moves every item with that description
 // number on the save's map into the player's inventory (before
 // ARCANUM_DEV_TELEPORT, so the same run can go back to where the player was).
+// `ARCANUM_DEV_PUT=<description>,<x>,<y>` moves the player's item with that
+// description into the container or NPC at x,y (also before the teleport).
 // -----------------------------------------------------------------------------
 
 static void remaster_dev_clear(bool kill)
@@ -1112,6 +1114,59 @@ static void remaster_dev_take(int description)
     }
 }
 
+// Moves the player's item with description `description` into the container
+// (or NPC) at x,y on the current map: the reverse of `remaster_dev_take`.
+static void remaster_dev_put(int description, int x, int y)
+{
+    int64_t pc_obj = player_get_local_pc_obj();
+    int64_t item_obj = OBJ_HANDLE_NULL;
+    int64_t target_obj = OBJ_HANDLE_NULL;
+    int64_t parent_obj;
+    int64_t obj;
+    int iter;
+    ObjectList objects;
+
+    if (pc_obj == OBJ_HANDLE_NULL) {
+        return;
+    }
+
+    if (obj_inst_first(&obj, &iter)) {
+        do {
+            if (item_is_item(obj)
+                && (obj_field_int32_get(obj, OBJ_F_FLAGS) & OF_DESTROYED) == 0
+                && obj_field_int32_get(obj, OBJ_F_DESCRIPTION) == description
+                && item_parent(obj, &parent_obj)
+                && parent_obj == pc_obj) {
+                item_obj = obj;
+                break;
+            }
+        } while (obj_inst_next(&obj, &iter));
+    }
+
+    if (item_obj == OBJ_HANDLE_NULL) {
+        tig_debug_printf("dev put: the player has no item %d\n", description);
+        return;
+    }
+
+    object_list_location(location_make(x, y), OBJ_TM_CONTAINER | OBJ_TM_NPC, &objects);
+    if (objects.head != NULL) {
+        target_obj = objects.head->obj;
+    }
+    object_list_destroy(&objects);
+
+    if (target_obj == OBJ_HANDLE_NULL) {
+        tig_debug_printf("dev put: no container or NPC at %d,%d\n", x, y);
+        return;
+    }
+
+    tig_debug_printf("dev put: %d into type %d at %d,%d: %s\n",
+        description,
+        obj_field_int32_get(target_obj, OBJ_F_TYPE),
+        x,
+        y,
+        item_transfer(item_obj, target_obj) ? "done" : "failed");
+}
+
 void remaster_dev_after_autoload(void)
 {
     const char* value;
@@ -1125,6 +1180,11 @@ void remaster_dev_after_autoload(void)
     value = SDL_getenv("ARCANUM_DEV_TAKE");
     if (value != NULL && sscanf(value, "%d", &num) == 1) {
         remaster_dev_take(num);
+    }
+
+    value = SDL_getenv("ARCANUM_DEV_PUT");
+    if (value != NULL && sscanf(value, "%d,%d,%d", &num, &x, &y) == 3) {
+        remaster_dev_put(num, x, y);
     }
 
     value = SDL_getenv("ARCANUM_DEV_TELEPORT");
