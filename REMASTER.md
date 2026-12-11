@@ -96,7 +96,10 @@ source (32-bit).
   exact mouse picking at every zoom level. Crossing near 1.0x soft-snaps back to native framing.
   Dialogue options (`tc.c`) and overhead speech bubbles (`tb.c`) render on crisp interface-layer
   overlay windows so text stays sharp, properly clamped on screen, and clickable at every zoom
-  level.
+  level. The camera's map-edge test (`location_origin_scroll`, `location.c`) checks the visible
+  (zoomed) part of the larger world buffer, falling back to the 1.0x view, so the camera still
+  reaches the player on small maps (whole buffer bigger than the map; e.g. the Dusty Dunes map
+  drew only sand).
 - Developer switch `-autoshot:<seconds>` saves the final picture to `autoshot.bmp`.
 - Item tooltip: resting the cursor on an item in the inventory, loot or barter screen shows
   everything it does, computed live from the item (so unique, random and enchanted items are

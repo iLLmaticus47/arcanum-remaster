@@ -236,31 +236,71 @@ void location_origin_get(int64_t* sx, int64_t* sy)
     *sy = location_origin_y;
 }
 
-// 0x4B8B30
-void location_origin_scroll(int64_t dx, int64_t dy)
+// REMASTER: The original map-edge test of `location_origin_scroll`,
+// generalized from the whole content rect to any rect `x0,y0`..`x1,y1`
+// (window coordinates).
+static bool location_scroll_rect_ok(int64_t dx, int64_t dy, int64_t x0, int64_t y0, int64_t x1, int64_t y1)
 {
     int64_t tmp;
 
-    if (!location_editor && location_view_options.type == VIEW_TYPE_ISOMETRIC) {
-        if (dx + location_origin_x > location_screen_center_x) {
-            if (dy + location_origin_y + qword_5FC2D8 > location_screen_center_y) {
-                if (!location_at(-dx, -dy, &tmp)) {
-                    return;
-                }
+    if (dx + location_origin_x > location_screen_center_x) {
+        if (dy + location_origin_y + qword_5FC2D8 > location_screen_center_y) {
+            if (!location_at(x0 - dx, y0 - dy, &tmp)) {
+                return false;
+            }
 
-                if (!location_at(-dx, location_iso_content_rect.height - dy, &tmp)) {
-                    return;
-                }
+            if (!location_at(x0 - dx, y1 - dy, &tmp)) {
+                return false;
+            }
+        }
+    } else {
+        if (dy + location_origin_y + qword_5FC2D8 > location_screen_center_y) {
+            if (!location_at(x1 - dx, y0 - dy, &tmp)) {
+                return false;
+            }
+
+            if (!location_at(x1 - dx, y1 - dy, &tmp)) {
+                return false;
+            }
+        }
+    }
+
+    return true;
+}
+
+// 0x4B8B30
+void location_origin_scroll(int64_t dx, int64_t dy)
+{
+    if (!location_editor && location_view_options.type == VIEW_TYPE_ISOMETRIC) {
+        // REMASTER: With CameraZoom the world buffer has zoom-out headroom and
+        // is larger than what the player sees, so test the map edges against
+        // the visible (zoomed, centered) part of the buffer. On small maps the
+        // whole buffer does not fit inside the map at all, so the camera never
+        // reached the player and only sand was drawn. When even the visible
+        // part does not fit (zoomed out on a small map), fall back to the
+        // default 1.0x view so the camera still follows the player.
+        int64_t w = location_iso_content_rect.width;
+        int64_t h = location_iso_content_rect.height;
+        float vx;
+        float vy;
+        float vw;
+        float vh;
+        int64_t bw;
+        int64_t bh;
+
+        tig_video_world_view_rect_get(&vx, &vy, &vw, &vh);
+        bw = (int64_t)(vw * tig_video_world_zoom_get() + 0.5f);
+        bh = (int64_t)(vh * tig_video_world_zoom_get() + 0.5f);
+
+        if (vw <= 0.0f || vh <= 0.0f || bw <= 0 || bh <= 0 || (bw >= w && bh >= h)) {
+            // No zoom headroom: original behavior.
+            if (!location_scroll_rect_ok(dx, dy, 0, 0, w, h)) {
+                return;
             }
         } else {
-            if (dy + location_origin_y + qword_5FC2D8 > location_screen_center_y) {
-                if (!location_at(location_iso_content_rect.width - dx, -dy, &tmp)) {
-                    return;
-                }
-
-                if (!location_at(location_iso_content_rect.width - dx, location_iso_content_rect.height - dy, &tmp)) {
-                    return;
-                }
+            if (!location_scroll_rect_ok(dx, dy, (int64_t)vx, (int64_t)vy, (int64_t)(vx + vw), (int64_t)(vy + vh))
+                && !location_scroll_rect_ok(dx, dy, (w - bw) / 2, (h - bh) / 2, (w - bw) / 2 + bw, (h - bh) / 2 + bh)) {
+                return;
             }
         }
     }
