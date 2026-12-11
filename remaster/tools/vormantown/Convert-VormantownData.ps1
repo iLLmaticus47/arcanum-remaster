@@ -398,9 +398,32 @@ function New-ActionLine([int] $action, [int] $value) {
     [BitConverter]::GetBytes($value).CopyTo($line, 44 + 12)
     return ,$line
 }
+# Opcode numbers by name, from the engine's enums.
+function Get-OpTypes() {
+    $h = @{}
+    $src = Get-Content (Join-Path $PSScriptRoot "..\..\..\src\game\script.h") -Raw
+    foreach ($enum in 'ScriptConditionType', 'ScriptActionType') {
+        $body = [regex]::Match($src, "(?s)typedef enum $enum \{(.*?)\}").Groups[1].Value
+        $body = [regex]::Replace($body, '//[^\n]*', '')
+        $i = 0
+        foreach ($m in [regex]::Matches($body, '(S[AC]T_[A-Z0-9_]+)(\s*=\s*(\d+))?')) {
+            if ($m.Groups[3].Success) { $i = [int]$m.Groups[3].Value }
+            $h[$m.Groups[1].Value] = $i
+            $i++
+        }
+    }
+    return $h
+}
+$ops = Get-OpTypes
+# Global flags 62 (Oren is dead) and 63 (Shackleford paid the reward): the
+# modules after Vormantown took 21-61.
+$orenDeadFlag = 62
+$rewardFlag = 63
+
 $lines = @()
 foreach ($s in $slides) { $lines += ,(New-ActionLine $SAT_QUEUE_SLIDE $s[0]) }
 $lines += ,(New-ActionLine $SAT_REMASTER_PLAY_SLIDES 0)
+$lines += ,(New-ActionLine $ops['SAT_SET_GLOBAL_FLAG'] $orenDeadFlag)   # line 4: ARCANUM_DEV_SCRIPT=46:4 sets it alone
 $lines += ,(New-ActionLine $SAT_RETURN_AND_SKIP_DEFAULT 0)
 $header = New-Object byte[] 64
 [Array]::Copy($endScr, $header, 64)
@@ -415,4 +438,57 @@ foreach ($s in $slides) {
     Write-Out "slide\vt_$($s[1])" (Read-Bytes $vt "slide\$($s[1])")
 }
 Write-Out 'rules\slide.mes' $slideMes
-"scr\00046end_game.scr: slides 100-102 shown in game, the game goes on"
+"scr\00046end_game.scr: slides 100-102 shown in game, flag $orenDeadFlag set, the game goes on"
+
+# --- Aftermath: Shackleford's reward -----------------------------------------
+# In multiplayer the game ended with Oren, so nobody in Vormantown has a word
+# for afterwards: Shackleford keeps floating his line from before the
+# basement (424) to a player who has the key (PC flag 19). Now, once Oren is
+# dead (flag 62), he opens a new talk instead: what happened, then 2000 gold
+# as the executor of Vorman's estate (flag 63, paid once), and later a short
+# greeting. Script 1 line 4 (the float) becomes IF flag 62 THEN GOTO 10 ELSE
+# the float; new lines 10-11 pick the talk. Lines 0-9 keep their numbers, as
+# the dialogue runs line 8 (the key).
+
+$reward = 2000
+$shScr = [IO.File]::ReadAllBytes((Join-Path $OutDir 'scr\00001shackleford.scr'))
+$float = Get-ScriptLine $shScr 4
+if ([BitConverter]::ToInt32($shScr, 52) -ne 10 -or [BitConverter]::ToInt32($float, 44) -ne $ops['SAT_FLOAT_LINE'] -or [BitConverter]::ToInt32($float, 56) -ne 424) { throw "Shackleford script line 4 is not the float line 424" }
+$afterLine = 10
+$line4 = New-Object byte[] 0x84
+[BitConverter]::GetBytes([int]$ops['SCT_GLOBAL_FLAG']).CopyTo($line4, 0)
+$line4[4] = $SVT_NUMBER
+[BitConverter]::GetBytes([int]$orenDeadFlag).CopyTo($line4, 12)
+[Array]::Copy((New-ActionLine $ops['SAT_GOTO'] $afterLine), 44, $line4, 44, 44)
+[Array]::Copy($float, 44, $line4, 88, 44)
+$line4.CopyTo($shScr, 64 + 4 * 0x84)
+# 10: IF flag 63 THEN dialog 530 (later) ELSE dialog 500 (the reward talk); 11: return
+$pick = New-Object byte[] 0x84
+[BitConverter]::GetBytes([int]$ops['SCT_GLOBAL_FLAG']).CopyTo($pick, 0)
+$pick[4] = $SVT_NUMBER
+[BitConverter]::GetBytes([int]$rewardFlag).CopyTo($pick, 12)
+[Array]::Copy((New-ActionLine $SAT_DIALOG 530), 44, $pick, 44, 44)
+[Array]::Copy((New-ActionLine $SAT_DIALOG 500), 44, $pick, 88, 44)
+$shScr = Add-ScriptLines $shScr @($pick, (New-ActionLine $SAT_RETURN_AND_SKIP_DEFAULT 0))
+Write-Out 'scr\00001shackleford.scr' $shScr
+
+$sh = Read-Dialog ([IO.File]::ReadAllText((Join-Path $OutDir 'dlg\00001shackleford.dlg'), $enc))
+$npc = "[Shackleford rushes to meet you.] You're alive! I heard the most dreadful noises from beneath the house...and then nothing at all. Please, tell me...what happened down there?"
+Add-DialogLine $sh 500 $npc $npc "" "" "" ""
+Add-DialogLine $sh 501 "Oren is dead. I'm sorry, but Mr. Vorman did not survive either." "" "5" "" "510" ""
+Add-DialogLine $sh 502 "Oren monster dead. Vermin dead too. Sorry." "" "-4" "" "510" ""
+$npc = "[He lowers his head for a long moment.] Then it's over. Mr. Vorman meant well, I think...but his experiments brought nothing but grief to this town. You have done Vormantown, the elves of Ter'elon and the Stone Heart Clan a very great service."
+Add-DialogLine $sh 510 $npc $npc "" "" "" ""
+Add-DialogLine $sh 511 "What will become of Vormantown now?" "" "5" "" "520" ""
+Add-DialogLine $sh 512 "What happen to town now?" "" "-4" "" "520" ""
+$npc = "That remains to be seen. As Mr. Vorman's lawyer I am the executor of his estate, and I know what is owed to the one who stopped this madness. Please, take this...$reward gold pieces. [He hands you a heavy purse.] The elves and the dwarves will hear of what you did here, I'll see to that."
+Add-DialogLine $sh 520 $npc $npc "" "" "" ""
+Add-DialogLine $sh 521 "Thank you, Shackleford. Farewell." "" "5" "" "0" "gf$rewardFlag 1, `$`$$reward"
+Add-DialogLine $sh 522 "Tanks! Bye!" "" "-4" "" "0" "gf$rewardFlag 1, `$`$$reward"
+$npc = "Ah, the hero of Vormantown! Things are quieter here now, thanks to you. Safe travels, and do come back to visit."
+$fem = "Ah, the heroine of Vormantown! Things are quieter here now, thanks to you. Safe travels, and do come back to visit."
+Add-DialogLine $sh 530 $npc $fem "" "" "" ""
+Add-DialogLine $sh 531 "Farewell, Shackleford." "" "5" "" "0" ""
+Add-DialogLine $sh 532 "Bye!" "" "-4" "" "0" ""
+Write-Dialog 'dlg\00001shackleford.dlg' $sh
+"Shackleford: after Oren, a $reward gold reward (flags $orenDeadFlag/$rewardFlag, script lines $afterLine-$($afterLine + 1), dialogue 500-532)"

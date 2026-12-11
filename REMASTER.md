@@ -376,6 +376,23 @@ Ending: in multiplayer, Oren Vorman's death (script 46) queued three slides and 
   to Arcanum's `rules\slide.mes` (Arcanum's own are 0-55) and copies the three Vormantown
   images as `slide\vt_*.bmp`: Arcanum has its own `batescastle.bmp`. The voice file
   `10second.mp3` is Arcanum's.
+- Script 46 also sets global flag 62 (Oren is dead), at its line 4, so
+  `ARCANUM_DEV_SCRIPT=46:4` sets it alone in a save where Oren died before this change.
+
+Aftermath: the multiplayer game ended with Oren, so nobody had a word for afterwards, and
+Shackleford kept floating his line from before the basement ("I hope you find out what is
+going on..."). Now (`Convert-VormantownData.ps1`, "Aftermath"):
+
+- Shackleford's script line 4 (that float) becomes IF flag 62 THEN GOTO 10 ELSE the float;
+  new line 10 opens dialogue 530 with flag 63 and 500 without; line 11 returns. Lines 0-9
+  keep their numbers (the dialogue runs line 8, the key).
+- Dialogue 500-522: he asks what happened, mourns Vorman, and as executor of the estate
+  pays 2000 gold (`$$2000`, flag 63, once). Dialogue 530-532: a short greeting after that.
+- Global flags 62-63 are new (the modules after Vormantown took 21-61); saves hold 3200.
+- Checked in the game: a save with Oren dead (flag set with the dev switch) → the talk, gold
+  18370 → 20370; the quick save after it → the greeting, no second payment. Only the three
+  files changed in the archive. The save test passes for all 12 saves against a reference made
+  with the previous archive.
 
 Enemy scaling (`src/game/remaster_vormantown.c`): Vormantown was made for a multiplayer party,
 and the player may come at any level. Every living enemy below the player's level is raised to
