@@ -1,11 +1,31 @@
 # Arcanum Remaster
 
-> [!WARNING]
-> **Work in progress.** This remaster is a long-term project that is still being actively developed and is **not finished**. Features may change, break, or be incomplete. There are no release builds yet.
+> [!NOTE]
+> **Version 1.0.0** is the first release. The remaster is a long-term project and is still being developed: more changes are on the way, and some may still change.
 
-A remaster of *Arcanum: Of Steamworks and Magick Obscura* built on Arcanum Community Edition (below): quality-of-life improvements and better graphics that keep the original feel, with saves that stay compatible with the original game in both directions. See [REMASTER.md](REMASTER.md) for every change made so far.
+A remaster of *Arcanum: Of Steamworks and Magick Obscura* built on Arcanum Community Edition (below): quality-of-life improvements and better graphics that keep the original feel, with saves that stay compatible with the original game in both directions.
 
-You must own Arcanum to play. This repository contains no game data.
+It also restores cut content. The six multiplayer modules (Vormantown, Dusty Dunes, Time, Hellgate, Buried Secrets and Lost Dungeon of Souls) become side areas of the single-player game, with their quests, characters and maps, and some lines the game had but never used can be reached again.
+
+See [REMASTER.md](REMASTER.md) for every change.
+
+You must own Arcanum to play. This repository and the releases contain no game data: the restored content is built on your computer from your own game files.
+
+## Installing the remaster (Windows)
+
+1. Download `ArcanumRemaster-1.0.0-Setup.exe` from [Releases](https://github.com/iLLmaticus47/arcanum-remaster/releases).
+2. Run it. It finds your Arcanum folder (Steam or GOG). If it does not, pick the folder that holds `arcanum1.dat` and `modules`.
+3. Choose what you want:
+   - **Arcanum Remaster** (always installed): the game with its fixes, sharper picture, interface scaling and camera zoom.
+   - **Restored content**: the six modules in the single-player game. Setup builds it from your own module archives, which takes a few minutes.
+   - **Item rarity**: common, rare, epic, legendary and divine items (divine weapons and armor never break).
+   - **Quest item markers** in the inventory.
+4. Pick the interface size and game options. They are kept in `remaster.ini` next to the game, where you can change them later.
+5. Start the game with `arcanum-ce.exe` or the desktop shortcut. The original `Arcanum.exe` is left as it is.
+
+Setup changes no original game file, and the uninstaller takes away what it added. Saves stay compatible with the original game. A save made inside a restored area needs the restored content to load.
+
+If you would rather install by hand, `ArcanumRemaster-1.0.0-win32.zip` has the game and the data lists. Copy them into your Arcanum folder. The restored content is then built with `remaster/tools/modules/Build-ModulesMod.ps1`.
 
 ---
 # Arcanum Community Edition

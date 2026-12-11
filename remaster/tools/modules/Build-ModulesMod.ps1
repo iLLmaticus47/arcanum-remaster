@@ -83,7 +83,12 @@ $patch = Join-Path $WorkDir 'Arcanum.PATCH5'
     -TownmapModule @('Vormantown', 'Dusty Dunes', 'Time', 'Hellgate', 'BuriedSecrets', 'LostDungeonofSouls') -TownmapPrefix @('', '', 'Time ', 'Hellgate ', 'Buried Secrets ', 'Lost Dungeon ') -Out $patch
 
 if ($Install) {
-    if (Get-Process arcanum* -ErrorAction SilentlyContinue) { throw "Close the game before installing" }
+    # Only programs run from the game folder count (the remaster's setup is
+    # named Arcanum* too).
+    $gameRoot = [IO.Path]::GetFullPath($GameDir).TrimEnd('\') + '\'
+    if (Get-Process -ErrorAction SilentlyContinue | Where-Object { $_.Path -and $_.Path.StartsWith($gameRoot, [StringComparison]::OrdinalIgnoreCase) }) {
+        throw "Close the game before installing"
+    }
     Copy-Item $patch (Join-Path $GameDir 'modules\Arcanum.PATCH5') -Force
     "installed: modules\Arcanum.PATCH5"
 }

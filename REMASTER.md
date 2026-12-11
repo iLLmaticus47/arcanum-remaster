@@ -8,10 +8,10 @@ You must own Arcanum to play. This repository contains no game data.
 
 ## Status
 
-**Work in progress.** This is a long-term project that is still being actively developed and
-is not finished. Everything below works, but features may still change, and more are planned
-(graphics, interface and quality of life). There are no release builds yet: build it from
-source (32-bit).
+**Version 1.0.0**, the first release (Windows, 32-bit): a setup that installs into the
+player's own Arcanum folder and lets them choose the changes (see the README). This is a
+long-term project that is still being developed: everything below works, but features may
+still change, and more are planned (graphics, interface and quality of life).
 
 ## Goals
 
@@ -235,6 +235,27 @@ source (32-bit).
   by path-finding), so saves are unchanged.
 - Test mode `-roundtrip:<dst slot>:<save>`: loads a save, writes it back and exits.
 - Developer switch `-autoload:<save>` (must be last): loads a save straight from the main menu.
+
+## Release and setup (`remaster/installer`)
+
+- `Build-Installer.ps1 -Version <x.y.z> -Exe <arcanum-ce.exe>` makes
+  `ArcanumRemaster-<version>-Setup.exe` (Inno Setup 6, `ArcanumRemaster.iss`) and a zip with the
+  bare game, in `out\installer`. The exe must be a 32-bit release build from a clean tree.
+- The setup installs into the player's Arcanum folder, which it finds through Steam (app
+  500810) or GOG, or the player picks (it must hold `arcanum1.dat` and `modules`). Components:
+  the game (always), restored content, item rarity (`rarity.ini`), quest item markers
+  (`questitems.ini`). Pages for the interface size and options write `remaster.ini`, starting
+  from the player's own values; the previous file is kept as `remaster.ini.bak`. A component
+  left out on a later run takes its file away.
+- Restored content: the setup copies the module tools to `remaster-setup\` and runs
+  `Install-Modules.ps1`, which calls `Build-ModulesMod.ps1 -Install` on the player's own module
+  archives (log in `remaster-setup\build-modules.log`) and then deletes the intermediate files.
+  Checked on a copy of the game folder: the archive came out byte for byte the same as one
+  built by hand, and a save in Dusty Dunes loads. Nothing from the game data is in the setup.
+- The uninstaller takes away the game, the data lists, `Arcanum.PATCH5` and `remaster-setup\`,
+  and keeps `remaster.ini`, `townmarks.ini` and the saves.
+- `Build-ModulesMod.ps1 -Install` refuses only while a program from the game folder runs (it
+  used to match any process named `arcanum*`, the setup's included).
 
 ## Developer tools (`remaster/tools`)
 
