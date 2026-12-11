@@ -5,7 +5,7 @@
 
 A remaster of *Arcanum: Of Steamworks and Magick Obscura* built on Arcanum Community Edition (below): quality-of-life improvements and better graphics that keep the original feel, with saves that stay compatible with the original game in both directions.
 
-It also restores cut content. The six multiplayer modules (Vormantown, Dusty Dunes, Time, Hellgate, Buried Secrets and Lost Dungeon of Souls) become side areas of the single-player game, with their quests, characters and maps, and some lines the game had but never used can be reached again.
+It also restores cut content. The six extra modules (Vormantown, Dusty Dunes, Time, Hellgate, Buried Secrets and Lost Dungeon of Souls) become side areas of the single-player game, with their quests, characters and maps, and some lines the game had but never used can be reached again.
 
 See [REMASTER.md](REMASTER.md) for every change.
 

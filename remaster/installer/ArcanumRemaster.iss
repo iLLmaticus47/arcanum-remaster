@@ -61,7 +61,7 @@ Name: "custom"; Description: "Choose the changes yourself"; Flags: iscustom
 
 [Components]
 Name: "main"; Description: "Arcanum Remaster (game, fixes, sharper picture, interface scaling, camera zoom)"; Types: full minimal custom; Flags: fixed
-Name: "modules"; Description: "Restored content: the six multiplayer modules (Vormantown, Dusty Dunes, Time, Hellgate, Buried Secrets, Lost Dungeon of Souls) as side areas of the single-player game. Built from your own game files, takes a few minutes."; Types: full
+Name: "modules"; Description: "Restored content: the six extra modules (Vormantown, Dusty Dunes, Time, Hellgate, Buried Secrets, Lost Dungeon of Souls) as side areas of the single-player game. Built from your own game files, takes a few minutes."; Types: full
 Name: "rarity"; Description: "Item rarity: common, rare, epic, legendary and divine items (divine weapons and armor never break)"; Types: full
 Name: "questitems"; Description: "Quest item markers in the inventory"; Types: full
 
