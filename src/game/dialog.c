@@ -1637,12 +1637,15 @@ bool sub_4150D0(DialogState* a1, char* a2)
             }
             break;
         case DIALOG_COND_FO:
+            // REMASTER: The two checks were swapped. In the original (0x415698)
+            // `fo 0` holds when the NPC does not follow the PC, `fo 1` when it
+            // does. Zeebo (Buried Secrets) could not be asked to join.
             if (value == 0) {
-                if (critter_leader_get(a1->npc_obj) != a1->pc_obj) {
+                if (critter_leader_get(a1->npc_obj) == a1->pc_obj) {
                     return false;
                 }
             } else if (value == 1) {
-                if (critter_leader_get(a1->npc_obj) == a1->pc_obj) {
+                if (critter_leader_get(a1->npc_obj) != a1->pc_obj) {
                     return false;
                 }
             }
@@ -2123,6 +2126,12 @@ bool sub_415BA0(DialogState* a1, char* a2, int a3)
             v43 = sub_4167C0(pch);
             rc = ai_check_follow(a1->npc_obj, a1->pc_obj, value);
             if (rc == AI_FOLLOW_OK) {
+                // REMASTER: While `fo` was swapped, an NPC could be told to wait
+                // without having joined. Nobody leads it, so it could never
+                // stop waiting; let it join the PC who asks.
+                if (critter_leader_get(a1->npc_obj) == OBJ_HANDLE_NULL) {
+                    critter_leader_set(a1->npc_obj, a1->pc_obj);
+                }
                 ai_npc_unwait(a1->npc_obj, value);
                 a1->field_17EC = v43;
                 a1->field_17E8 = 0;

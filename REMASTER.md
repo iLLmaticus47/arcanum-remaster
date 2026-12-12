@@ -33,6 +33,11 @@ still change, and more are planned (graphics, interface and quality of life).
 - Fix: `object_list_all_followers` never moved on while copying a follower's own followers
   into the list, so a party where a follower leads followers of its own would hang the game
   (sleeping, combat, AI and other callers). `object_list_team` already did it right.
+- Fix: the dialogue condition `fo` (does the NPC follow the player) was inverted. As in the original
+  (0x415698), `fo 0` holds for an NPC who does not follow the player and `fo 1` for one who does.
+  Zeebo (Buried Secrets) spoke as if already in the party and could not be asked to join; Weldo's
+  "I need you to do something..." was hidden while he followed. An NPC told to wait without ever
+  having joined (possible only with the bug) joins when told to stop waiting, so such saves work.
 - Fix: scripts set a lock state, not a bool (`object_locked_set`). As in the original, 1 locks,
   0 unlocks until the door relocks an hour later and 2 unlocks for good. The bool turned 2 into
   "lock", so the guard at Gilbert Bates' estate locked the door when he let the player in.
