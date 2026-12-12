@@ -37,6 +37,8 @@
 #include "game/skill.h"
 #include "game/stat.h"
 #include "game/teleport.h"
+#include "ui/inven_ui.h"
+#include "ui/town_route.h"
 
 typedef struct VtDumpObject {
     int64_t obj;
@@ -1021,6 +1023,9 @@ bool remaster_vtconvert(const char* src_dir, const char* dst_dir, const char* re
 // ARCANUM_DEV_TELEPORT, so the same run can go back to where the player was).
 // `ARCANUM_DEV_PUT=<description>,<x>,<y>` moves the player's item with that
 // description into the container or NPC at x,y (also before the teleport).
+// `ARCANUM_DEV_WALK=<x>,<y>[;<x>,<y>...]` walks the player there, as a town map
+// route through those places would (town_route.c).
+// `ARCANUM_DEV_TRADE=<n>` opens the exchange with the player's n-th follower.
 // -----------------------------------------------------------------------------
 
 static void remaster_dev_clear(bool kill)
@@ -1381,6 +1386,43 @@ void remaster_dev_before_main_loop(void)
         mt_invocation.flags |= MAGICTECH_INVOCATION_FREE;
         magictech_invocation_run(&mt_invocation);
         tig_debug_printf("dev cast: spell %d on the player\n", spell);
+    }
+
+    value = SDL_getenv("ARCANUM_DEV_WALK");
+    if (value != NULL) {
+        static int64_t locs[TOWN_ROUTE_MAX_STEPS];
+        int64_t from = obj_field_int64_get(pc_obj, OBJ_F_LOCATION);
+
+        town_route_reset_map();
+        town_route_begin(from);
+        while (value != NULL && sscanf(value, "%d,%d", &x, &y) == 2) {
+            int count = town_route_find(from, location_make(x, y), locs, TOWN_ROUTE_MAX_STEPS);
+            if (count > 0) {
+                town_route_add(locs, count);
+                from = locs[count - 1];
+            }
+            value = strchr(value, ';');
+            if (value != NULL) {
+                value++;
+            }
+        }
+        town_route_go();
+    }
+
+    value = SDL_getenv("ARCANUM_DEV_TRADE");
+    if (value != NULL) {
+        ObjectList followers;
+        ObjectNode* node;
+
+        num = atoi(value);
+        object_list_all_followers(pc_obj, &followers);
+        for (node = followers.head; node != NULL && num > 1; node = node->next) {
+            num--;
+        }
+        if (node != NULL) {
+            inven_ui_open(pc_obj, node->obj, INVEN_UI_MODE_BARTER);
+        }
+        object_list_destroy(&followers);
     }
 
     // #<script>: the NPC with that dialog script nearest to the player

@@ -92,6 +92,8 @@ set(SRCS
     "src/game/quest_items.h"
     "src/ui/town_marks.c"
     "src/ui/town_marks.h"
+    "src/ui/town_route.c"
+    "src/ui/town_route.h"
     "src/ui/wasd_move.c"
     "src/ui/wasd_move.h"
     "src/game/hrp.c"

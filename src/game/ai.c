@@ -137,7 +137,6 @@ static void ai_calc_party_size_and_level_internal(int64_t obj, int* cnt_ptr, int
 static int ai_check_protect(int64_t source_obj, int64_t target_obj);
 static int64_t sub_4AE450(int64_t a1, int64_t a2);
 static int sub_4AE720(int64_t attacker_obj, int64_t item_obj, int64_t target_obj, int spell);
-static bool ai_is_indoor_to_outdoor_transition(int64_t portal_obj, int dir);
 static int ai_perception_distance(int value);
 static int sub_4AF640(int64_t source_obj, int64_t target_obj);
 static bool ai_check_decoy(int64_t source_obj, int64_t target_obj);

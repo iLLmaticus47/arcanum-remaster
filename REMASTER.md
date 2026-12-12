@@ -162,9 +162,14 @@ still change, and more are planned (graphics, interface and quality of life).
 - Forgiving item drop: a dragged item goes where its picture is (rounded to the nearest cells)
   or to the nearest free spot around it, instead of only the cell under the cursor tip.
   Paperdoll and hotkey slots work as before.
-- Swap on drop: dropping an item over other items in the same inventory puts it there and
-  moves them to where it came from (same arrangement) or the nearest free spot. Only within
-  one inventory, so barter and theft rules are unchanged.
+- Swap on drop: dropping an item over other items puts it there and moves them to where it
+  came from (same arrangement) or the nearest free spot. Works within one inventory and, in
+  the exchange window, between the player and a follower, both in the grids and on the
+  follower's equipment slots (`inven_ui_drag_swap_owners`). An item of the same size under the
+  cursor is swapped even if the two pictures are not quite aligned. Nothing moves when one side
+  has no room or cannot carry the result, for gold, ammunition, keys and items that cannot be
+  given away, or in multiplayer. Barter with merchants and theft are unchanged. A follower may
+  put on what they were given right away, as with any item handed to them.
 - Tab toggles permanent highlighting of interactive objects (Left Alt still highlights while
   held).
 - Logbook: entry dates are drawn bold in dark red ink, so entries are easy to tell apart.
@@ -185,12 +190,17 @@ still change, and more are planned (graphics, interface and quality of life).
   - Dragging with the left mouse button (4+ px) or middle mouse button pans both the town map
     and the world map smoothly, while normal short clicks still place/edit waypoints, notes, and
     teleport destinations as before.
-  - A town route leg that is too long for one path search (any click on a zoomed out map) gets
-    waypoints added on the way, up to 20. Each added waypoint must bring the route at least 3
-    tiles closer. A click on a spot that cannot be reached (a wall, a house) ends the route at
-    the nearest reachable point; a route that cannot be found leaves no stray waypoints behind.
-    The route is walked one waypoint at a time (also with Always Run); another order or combat
-    ends it.
+  - Walking by the town map (`town_route.c`): the way is searched across the whole town, also
+    out of and into houses, instead of by the engine's search (32 tiles at most; without a path
+    it walks straight on and stops at the first obstacle). Sectors are read once into bit masks
+    and an A* runs on them; closed doors, windows, spotted traps and fires cost extra, so they
+    are used only when the way round is long. A click on a spot that cannot be reached ends the
+    route at the nearest reachable tile. The map shows the real way as a red dashed line.
+  - While walking, the character goes round people, asks followers to step aside, and searches
+    again when a step turns out to be closed. It gives up ("The way is blocked.") only after 20
+    seconds without progress. A conversation (a beggar, for example) pauses the walk, which goes
+    on afterwards; combat, another order or WASD ends it. The debug log has `TownRoute:` lines.
+    Multiplayer keeps the original path check.
 - Interface theme: Options > Video > Interface: Light (original) or Dark. Dark recolors the
   interface art as it is loaded (`art.c` `tig_art_interface_dark_set`): the browns of wood,
   leather and parchment become dark greys; bright brass, the health and fatigue bars, icons and
@@ -374,6 +384,9 @@ Way in and way out (also done by `Convert-VormantownData.ps1`):
   by number (1-based) or by the start of its text (`dialog_ui_dev_pick`), and logs the options,
   each choice and the reply: dialog options take only mouse
   clicks, and clicks posted to the game window are ignored.
+- Developer switch: `ARCANUM_DEV_WALK=<x>,<y>[;<x>,<y>...]` walks the player to those places in
+  turn, as a town map route would. `ARCANUM_DEV_TRADE=<n>` opens the exchange window with the
+  player's n-th follower.
 - Developer switch: `ARCANUM_DEV_USE_ITEM=<name>[@<x>,<y>]` has the player use the first
   inventory item whose name starts with `<name>`, as a right-click would (`item_ui_dev_use`),
   then, with a tile, applies the targeting cursor to the critter (alive or dead) nearest to it.

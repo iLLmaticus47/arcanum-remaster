@@ -31,10 +31,6 @@
 // How many steps ahead of the current one the path is kept.
 #define WASD_MOVE_LOOKAHEAD 4
 
-// Keep the path this far from the end of its array (200 steps); past it the
-// walk is restarted (a new path from the current tile).
-#define WASD_MOVE_PATH_LIMIT (200 - 2 * WASD_MOVE_LOOKAHEAD - 2)
-
 // Rotation (as `location_in_dir` uses it) for a screen direction, indexed by
 // [dy + 1][dx + 1] (dx: -1 left, 1 right; dy: -1 up, 1 down). On the
 // isometric grid screen x is 40 * (y - x) and screen y 20 * (y + x).
@@ -319,7 +315,7 @@ static int wasd_move_choose(int64_t pc_obj, int64_t loc, int* rot_ptr, int64_t* 
 
 // The character's walk (or run) to a tile, if one is going and its path is
 // ready. `*run_ptr` tells whether it runs now.
-static AnimRunInfo* wasd_move_current_walk(int64_t pc_obj, bool* run_ptr)
+AnimRunInfo* wasd_move_current_walk(int64_t pc_obj, bool* run_ptr)
 {
     AnimID anim_id;
     AnimRunInfo* run_info;
@@ -386,7 +382,7 @@ static void wasd_move_set_running(int64_t pc_obj, AnimRunInfo* run_info, bool ru
 }
 
 // The tile the character stands on once the current step is done.
-static int64_t wasd_move_step_end(int64_t pc_obj, AnimRunInfo* run_info)
+int64_t wasd_move_step_end(int64_t pc_obj, AnimRunInfo* run_info)
 {
     int64_t loc = obj_field_int64_get(pc_obj, OBJ_F_LOCATION);
     int rot = run_info->path.rotations[run_info->path.curr];
@@ -413,7 +409,7 @@ static int64_t wasd_move_step_end(int64_t pc_obj, AnimRunInfo* run_info)
 
 // Points every goal of the walk at `loc` (where the path now ends), so the
 // walk ends there and does not look for a new path to an old target.
-static void wasd_move_set_target(AnimRunInfo* run_info, int64_t loc)
+void wasd_move_set_target(AnimRunInfo* run_info, int64_t loc)
 {
     int index;
 

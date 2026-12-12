@@ -26,6 +26,7 @@
 #include "ui/intgame.h"
 #include "ui/textedit_ui.h"
 #include "ui/town_marks.h"
+#include "ui/town_route.h"
 #include "ui/types.h"
 
 typedef enum WmapUiMode {
@@ -2324,13 +2325,11 @@ bool wmap_ui_message_filter(TigMessage* msg)
                             }
                         }
                     } else {
-                        // REMASTER: Single player: walk the route one
-                        // waypoint at a time (see `wmap_ui_town_route_ping`).
+                        // REMASTER: Single player: see town_route.c.
                         if (wmap_ui_mode == WMAP_UI_MODE_TOWN
                             && wmap_ui_routes[WMAP_ROUTE_TYPE_TOWN].length > 0
                             && !tig_net_is_active()) {
                             wmap_town_route_start();
-                            sub_436D20(0x80000, 0);
                             wmap_ui_close();
                         } else if (wmap_ui_mode == WMAP_UI_MODE_TOWN && wmap_ui_routes[WMAP_ROUTE_TYPE_TOWN].length > 0) {
                             anim_goal_move_to_tile(player_get_local_pc_obj(),
@@ -2759,6 +2758,7 @@ bool wmap_load_townmap_info(void)
 
     wmap_info = &(wmap_ui_mode_info[wmap_ui_mode]);
     wmap_ui_routes[WMAP_ROUTE_TYPE_TOWN].length = 0;
+    town_route_reset_map(); // REMASTER: doors may have been opened or closed
 
     if (!townmap_info(wmap_ui_townmap, &wmap_ui_tmi)) {
         wmap_ui_townmap = TOWNMAP_NONE;
@@ -3769,224 +3769,81 @@ bool sub_5643C0(const char* str)
     return false;
 }
 
-// REMASTER: Long town routes. One leg of a town route may be at most as long
-// as the game's path search reaches (200 steps); on a zoomed out map a click
-// is easily farther than that. Instead of refusing, add waypoints on the way:
-// each time the farthest reachable point towards the target (within about
-// 150 tiles, trying small sideways shifts to get around buildings).
+// REMASTER: Town routes. Every place clicked on the town map is joined to the
+// one before it by the whole way there (town_route.c), so a click may be
+// anywhere in the town, also from inside a house. A click on a spot that cannot
+// be reached ends at the reachable tile nearest to it. (In multiplayer the
+// original routes are kept: the engine's own short path search.)
 
 #define WMAP_TOWN_MAX_WAYPOINTS 20
-#define WMAP_TOWN_LEG_TILES 150
 
-static void wmap_town_route_append(WmapRouteType route_type, int64_t loc)
+typedef struct WmapTownLeg {
+    int64_t* locs;
+    int count;
+} WmapTownLeg;
+
+// The way to each waypoint of the town route from the one before it.
+static WmapTownLeg wmap_town_legs[WMAP_TOWN_MAX_WAYPOINTS];
+
+// Works out the way to waypoint `index`. On success `*end_ptr` is where it
+// ends.
+static bool wmap_town_leg_make(int index, int64_t from, int64_t to, int64_t* end_ptr)
 {
-    WmapRouteWaypoint* wp = &(wmap_ui_routes[route_type].waypoints[wmap_ui_routes[route_type].length]);
-    int x;
-    int y;
+    static int64_t locs[TOWN_ROUTE_MAX_STEPS];
+    WmapTownLeg* leg = &(wmap_town_legs[index]);
+    int count;
 
-    townmap_loc_to_coords(&wmap_ui_tmi, loc, &x, &y);
-
-    dword_5C9AD8 = wmap_ui_routes[route_type].length;
-    wp->steps = 1;
-    wp->start = 0;
-    wp->field_0 = 0;
-    wp->coords.x = x;
-    wp->coords.y = y;
-    wp->loc = loc;
-    wp->field_4 = -1;
-
-    sub_5648E0(wmap_ui_routes[route_type].length, wmap_ui_routes[route_type].field_3C4, false);
-    wmap_ui_routes[route_type].length++;
-}
-
-// REMASTER: Town route follower. The original hands all waypoints to the
-// animation system at once as sub-goals, which only works for a few short legs
-// (with Always Run each one even replaces the previous target). Instead the
-// player is sent to one waypoint at a time; on arrival the next one follows.
-// Another order (a click elsewhere, combat) ends the route.
-
-static int64_t wmap_town_route_locs[WMAP_TOWN_MAX_WAYPOINTS];
-static int wmap_town_route_count;
-static int wmap_town_route_next;
-static int wmap_town_route_retries;
-static Uint64 wmap_town_route_issued;
-
-static void wmap_town_route_issue(void)
-{
-    int64_t pc_obj = player_get_local_pc_obj();
-    int64_t loc = wmap_town_route_locs[wmap_town_route_next];
-
-    if (get_always_run(pc_obj)) {
-        anim_goal_run_to_tile(pc_obj, loc);
-    } else {
-        anim_goal_move_to_tile(pc_obj, loc);
+    count = town_route_find(from, to, locs, TOWN_ROUTE_MAX_STEPS);
+    if (count == 0) {
+        return false;
     }
 
-    wmap_town_route_issued = SDL_GetTicks();
+    FREE(leg->locs);
+    leg->locs = (int64_t*)MALLOC(sizeof(*locs) * count);
+    memcpy(leg->locs, locs, sizeof(*locs) * count);
+    leg->count = count;
+
+    *end_ptr = locs[count - 1];
+    return true;
 }
 
+// After a waypoint is taken out: the way to the next one changes.
+static void wmap_town_legs_update(int removed)
+{
+    WmapRoute* route = &(wmap_ui_routes[WMAP_ROUTE_TYPE_TOWN]);
+    int64_t from;
+    int64_t end;
+    int index;
+
+    FREE(wmap_town_legs[removed].locs);
+    for (index = removed; index < WMAP_TOWN_MAX_WAYPOINTS - 1; index++) {
+        wmap_town_legs[index] = wmap_town_legs[index + 1];
+    }
+    wmap_town_legs[index].locs = NULL;
+    wmap_town_legs[index].count = 0;
+
+    if (removed < route->length) {
+        from = removed > 0
+            ? route->waypoints[removed - 1].loc
+            : obj_field_int64_get(player_get_local_pc_obj(), OBJ_F_LOCATION);
+        if (!wmap_town_leg_make(removed, from, route->waypoints[removed].loc, &end)) {
+            FREE(wmap_town_legs[removed].locs);
+            wmap_town_legs[removed].locs = NULL;
+            wmap_town_legs[removed].count = 0;
+        }
+    }
+}
+
+// Sends the character along the route.
 static void wmap_town_route_start(void)
 {
     int index;
 
-    wmap_town_route_count = SDL_min(wmap_ui_routes[WMAP_ROUTE_TYPE_TOWN].length, WMAP_TOWN_MAX_WAYPOINTS);
-    for (index = 0; index < wmap_town_route_count; index++) {
-        wmap_town_route_locs[index] = wmap_ui_routes[WMAP_ROUTE_TYPE_TOWN].waypoints[index].loc;
+    town_route_begin(obj_field_int64_get(player_get_local_pc_obj(), OBJ_F_LOCATION));
+    for (index = 0; index < wmap_ui_routes[WMAP_ROUTE_TYPE_TOWN].length; index++) {
+        town_route_add(wmap_town_legs[index].locs, wmap_town_legs[index].count);
     }
-
-    wmap_town_route_next = 0;
-    wmap_town_route_retries = 0;
-
-    if (wmap_town_route_count > 0) {
-        wmap_town_route_issue();
-    }
-}
-
-void wmap_ui_town_route_ping(void)
-{
-    int64_t pc_obj;
-    int64_t loc;
-    int64_t target;
-    AnimID anim_id;
-    AnimRunInfo* run_info;
-
-    if (wmap_town_route_count == 0) {
-        return;
-    }
-
-    pc_obj = player_get_local_pc_obj();
-    if (pc_obj == OBJ_HANDLE_NULL
-        || critter_is_dead(pc_obj)
-        || combat_critter_is_combat_mode_active(pc_obj)) {
-        wmap_town_route_count = 0;
-        return;
-    }
-
-    target = wmap_town_route_locs[wmap_town_route_next];
-
-    // Still walking: to our waypoint, or did the player send them elsewhere?
-    if (anim_is_current_goal_type(pc_obj, AG_MOVE_TO_TILE, &anim_id)
-        || anim_is_current_goal_type(pc_obj, AG_RUN_TO_TILE, &anim_id)) {
-        if (anim_id_to_run_info(&anim_id, &run_info)
-            && run_info->goals[0].params[AGDATA_TARGET_TILE].loc != target) {
-            wmap_town_route_count = 0;
-        }
-        return;
-    }
-
-    // Give a new order a moment to start.
-    if (SDL_GetTicks() - wmap_town_route_issued < 300) {
-        return;
-    }
-
-    loc = obj_field_int64_get(pc_obj, OBJ_F_LOCATION);
-    if (SDL_abs((int)(LOCATION_GET_X(loc) - LOCATION_GET_X(target))) <= 2
-        && SDL_abs((int)(LOCATION_GET_Y(loc) - LOCATION_GET_Y(target))) <= 2) {
-        // Arrived: on to the next waypoint.
-        wmap_town_route_next++;
-        wmap_town_route_retries = 0;
-        if (wmap_town_route_next >= wmap_town_route_count) {
-            wmap_town_route_count = 0;
-            return;
-        }
-    } else if (++wmap_town_route_retries > 2) {
-        // Stopped short (blocked) more than once: give up.
-        wmap_town_route_count = 0;
-        return;
-    }
-
-    wmap_town_route_issue();
-}
-
-// Distance in tiles between two locations.
-static double wmap_town_route_distance(int64_t a, int64_t b)
-{
-    double dx = (double)LOCATION_GET_X(b) - (double)LOCATION_GET_X(a);
-    double dy = (double)LOCATION_GET_Y(b) - (double)LOCATION_GET_Y(a);
-
-    return SDL_sqrt(dx * dx + dy * dy);
-}
-
-// Every added waypoint must bring the route at least this much closer.
-#define WMAP_TOWN_MIN_PROGRESS 3.0
-// A target that cannot be reached itself (a click on a wall or a house) is
-// close enough when the route gets this near: it ends there instead.
-#define WMAP_TOWN_NEAR_ENOUGH 8.0
-
-// Adds waypoints from `from` towards `to`. On success `*end` is where the
-// route ends: `to`, or the reachable point nearest to it when `to` itself is
-// blocked. On failure the route is left exactly as it was.
-static bool wmap_town_route_bridge(WmapRouteType route_type, int64_t from, int64_t to, int64_t* end)
-{
-    static const int sideways[] = { 0, 3, -3, 6, -6, 10, -10 };
-    int64_t pc_obj = player_get_local_pc_obj();
-    int64_t current = from;
-    int start_length = wmap_ui_routes[route_type].length;
-
-    for (;;) {
-        if (sub_44EB40(pc_obj, current, to)) {
-            *end = to;
-            return true;
-        }
-
-        double cx = (double)LOCATION_GET_X(current);
-        double cy = (double)LOCATION_GET_Y(current);
-        double dx = (double)LOCATION_GET_X(to) - cx;
-        double dy = (double)LOCATION_GET_Y(to) - cy;
-        double distance = SDL_sqrt(dx * dx + dy * dy);
-        double reach;
-        int64_t found = 0;
-        int step;
-        int side;
-
-        // Next to a target that cannot be reached: end at the last waypoint
-        // (it becomes the final one, added by the caller).
-        if (distance <= WMAP_TOWN_NEAR_ENOUGH && wmap_ui_routes[route_type].length > start_length) {
-            wmap_ui_routes[route_type].length--;
-            *end = current;
-            return true;
-        }
-
-        // Room for this waypoint and the final one.
-        if (distance < 1.0 || wmap_ui_routes[route_type].length >= WMAP_TOWN_MAX_WAYPOINTS - 1) {
-            break;
-        }
-
-        reach = SDL_min(1.0, WMAP_TOWN_LEG_TILES / distance);
-
-        for (step = 10; step >= 1 && found == 0; step--) {
-            double t = reach * step / 10.0;
-
-            for (side = 0; side < SDL_arraysize(sideways) && found == 0; side++) {
-                double px = cx + dx * t - dy / distance * sideways[side];
-                double py = cy + dy * t + dx / distance * sideways[side];
-                int64_t candidate;
-
-                if (px < 0.0 || py < 0.0) {
-                    continue;
-                }
-
-                candidate = location_make((int64_t)px, (int64_t)py);
-                if (candidate != current
-                    && wmap_town_route_distance(candidate, to) <= distance - WMAP_TOWN_MIN_PROGRESS
-                    && sub_44EB40(pc_obj, current, candidate)) {
-                    found = candidate;
-                }
-            }
-        }
-
-        if (found == 0) {
-            break;
-        }
-
-        wmap_town_route_append(route_type, found);
-        current = found;
-    }
-
-    // Failed: take back every waypoint added here.
-    wmap_ui_routes[route_type].length = start_length;
-    dword_5C9AD8 = start_length > 0 ? start_length - 1 : 0;
-    return false;
+    town_route_go();
 }
 
 // 0x5643E0
@@ -4002,7 +3859,6 @@ bool sub_5643E0(WmapCoords* coords)
     WmapPathInfo path_info;
     int steps;
     UiMessage ui_message;
-    int64_t bridge_end; // REMASTER
     WmapCoords end_coords; // REMASTER
 
     if (dword_66D880) {
@@ -4040,16 +3896,16 @@ bool sub_5643E0(WmapCoords* coords)
 
         townmap_coords_to_loc(&wmap_ui_tmi, coords->x, coords->y, &to);
 
-        steps = sub_44EB40(player_get_local_pc_obj(), from, to);
+        // REMASTER: The whole way there (see `wmap_town_leg_make`).
+        if (tig_net_is_active()) {
+            steps = sub_44EB40(player_get_local_pc_obj(), from, to);
+        } else {
+            int64_t end;
 
-        // REMASTER: Too far for one leg: add waypoints on the way. When the
-        // clicked spot itself is blocked, the route ends next to it.
-        if (steps == 0 && wmap_town_route_bridge(route_type, from, to, &bridge_end)) {
-            wp_idx = wmap_ui_routes[route_type].length;
-            wp = &(wmap_ui_routes[route_type].waypoints[wp_idx]);
-            steps = 1;
-            if (bridge_end != to) {
-                to = bridge_end;
+            steps = wmap_town_leg_make(wp_idx, from, to, &end);
+            if (steps != 0 && end != to) {
+                // As near as it gets.
+                to = end;
                 townmap_loc_to_coords(&wmap_ui_tmi, to, &(end_coords.x), &(end_coords.y));
                 coords = &end_coords;
             }
@@ -4160,6 +4016,11 @@ void sub_564840(int a1)
 
         for (index = a1; index < wmap_ui_routes[route_type].length; index++) {
             wmap_ui_routes[route_type].waypoints[index] = wmap_ui_routes[route_type].waypoints[index + 1];
+        }
+
+        // REMASTER
+        if (route_type == WMAP_ROUTE_TYPE_TOWN && !tig_net_is_active()) {
+            wmap_town_legs_update(a1);
         }
 
         sub_5649C0();
@@ -6460,15 +6321,66 @@ void sub_566A80(WmapInfo* a1, TigRect* a2, TigRect* a3)
         x2 = a2->x + wmap_view_delta(a1, wmap_ui_routes[route_type].waypoints[index].coords.x, wmap_offset_x_of(a1)); // REMASTER: zoom
         y2 = a2->y + wmap_view_delta(a1, wmap_ui_routes[route_type].waypoints[index].coords.y, wmap_offset_y_of(a1));
 
-        line.x1 = x1;
-        line.y1 = y1;
-        line.x2 = x2;
-        line.y2 = y2;
+        // REMASTER: Draw the way the character will go, not a straight line.
+        if (route_type == WMAP_ROUTE_TYPE_TOWN && !tig_net_is_active()) {
+            tig_color_t color = index == dword_5C9AD8
+                ? tig_color_make(255, 90, 70)
+                : tig_color_make(190, 50, 45);
+            bool dash = false;
+            int step;
+            int row;
 
-        if (tig_line_intersection(a3, &line) == TIG_OK) {
-            tig_window_line(wmap_ui_window,
-                &line,
-                index == dword_5C9AD8 ? dword_64E034 : dword_65E974);
+            line_style_info.style = TIG_LINE_STYLE_SOLID;
+            tig_draw_set_line_style(&line_style_info);
+
+            for (step = 0; step < wmap_town_legs[index].count; step++) {
+                WmapCoords step_coords;
+                int step_x;
+                int step_y;
+
+                townmap_loc_to_coords(&wmap_ui_tmi, wmap_town_legs[index].locs[step], &(step_coords.x), &(step_coords.y));
+                if (step_coords.x == 0 && step_coords.y == 0) {
+                    continue; // outside of the map
+                }
+
+                step_x = a2->x + wmap_view_delta(a1, step_coords.x, wmap_offset_x_of(a1));
+                step_y = a2->y + wmap_view_delta(a1, step_coords.y, wmap_offset_y_of(a1));
+
+                if (SDL_abs(step_x - x1) + SDL_abs(step_y - y1) < 6
+                    && step != wmap_town_legs[index].count - 1) {
+                    continue;
+                }
+
+                // Dashes a few pixels long, two pixels thick (the original
+                // thin line is lost among the roofs).
+                dash = !dash;
+                for (row = 0; row < 2 && dash; row++) {
+                    line.x1 = x1;
+                    line.y1 = y1 + row;
+                    line.x2 = step_x;
+                    line.y2 = step_y + row;
+                    if (tig_line_intersection(a3, &line) == TIG_OK) {
+                        tig_window_line(wmap_ui_window, &line, color);
+                    }
+                }
+
+                x1 = step_x;
+                y1 = step_y;
+            }
+
+            line_style_info.style = TIG_LINE_STYLE_DASHED;
+            tig_draw_set_line_style(&line_style_info);
+        } else {
+            line.x1 = x1;
+            line.y1 = y1;
+            line.x2 = x2;
+            line.y2 = y2;
+
+            if (tig_line_intersection(a3, &line) == TIG_OK) {
+                tig_window_line(wmap_ui_window,
+                    &line,
+                    index == dword_5C9AD8 ? dword_64E034 : dword_65E974);
+            }
         }
 
         src_rect.x = x2 - wmap_note_type_info[WMAP_NOTE_TYPE_WAYPOINT].width / 2;

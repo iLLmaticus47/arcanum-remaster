@@ -23,6 +23,7 @@
 #include "game/hrp.h"
 #include "game/quest_items.h"
 #include "ui/town_marks.h"
+#include "ui/town_route.h"
 #include "ui/wasd_move.h"
 #include "game/rarity.h"
 #include "game/remaster_config.h"
@@ -695,7 +696,7 @@ void main_loop(void)
         iso_redraw();
         intgame_shimmer_update(); // REMASTER: shimmering divine item names
         town_marks_ping(); // REMASTER: town map labels
-        wmap_ui_town_route_ping(); // REMASTER: town map routes
+        town_route_ping(); // REMASTER: town map routes
         wasd_move_ping(); // REMASTER: WASD movement
 
         // REMASTER: `-autoshot:` developer screenshot.
