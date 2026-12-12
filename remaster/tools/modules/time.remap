@@ -12,3 +12,8 @@ name 6401 6401 13601        # -> 20002
 name 6721 6722 13282        # Darren, the mayor -> 20003-20004
 gen 1 2 200                 # monster generators -> 201-202
 light 3 4 8                 # light schemes -> 11-12
+# Present: the stairs at 386,630 are the only way into the east part of the
+# lower mine (their pair is at 606,714), but the module walls them in with
+# rubble that no script ever clears. Turning off this one rock opens the way
+# (Past and Future have nothing at this tile).
+off 393 623 4016

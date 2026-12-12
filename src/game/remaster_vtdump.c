@@ -428,6 +428,12 @@ bool remaster_vtdump(const char* map_dir)
 //   light    sector light schemes (Lighting Schemes.mes)
 //   effect   item effect descriptions (OBJ_F_ITEM_DESCRIPTION_EFFECTS,
 //            gameitemeffect.mes)
+// and one fix that is not a renumbering:
+//   off <x> <y> <proto>  turns off (OF_OFF: not drawn, does not block) the
+//            sector object of that prototype at that tile. The object stays
+//            in the sector: a saved game's sector difs refer to objects by
+//            their place in the sector's list, so removing one would shift
+//            them.
 // Without a remap file the Vormantown rules apply (see REMASTER.md):
 //   descriptions 30000-30039 -> 31800-31839, keys 2-3 -> 69-70,
 //   book text 1000-1021 -> 1700-1721, townmaps 1-11 -> 145-155.
@@ -447,6 +453,7 @@ typedef enum VtRemapKind {
     VT_REMAP_GEN,
     VT_REMAP_LIGHT,
     VT_REMAP_EFFECT,
+    VT_REMAP_OFF,
     VT_REMAP_KIND_COUNT,
 } VtRemapKind;
 
@@ -462,6 +469,7 @@ static const char* vtconvert_kind_names[VT_REMAP_KIND_COUNT] = {
     "gen",
     "light",
     "effect",
+    "off",
 };
 
 typedef struct VtRemap {
@@ -537,7 +545,12 @@ static bool vtconvert_load_rules(const char* path)
             }
         }
 
-        if (fields < 4 || kind == VT_REMAP_KIND_COUNT || rule.first > rule.last || vtconvert_rules_count == VT_REMAP_MAX) {
+        // An `off` rule keeps the tile in first/last and the prototype in
+        // delta, so first may be above last.
+        if (fields < 4
+            || kind == VT_REMAP_KIND_COUNT
+            || (kind != VT_REMAP_OFF && rule.first > rule.last)
+            || vtconvert_rules_count == VT_REMAP_MAX) {
             tig_debug_printf("vtconvert: %s line %d is not a rule\n", path, line_num);
             fclose(stream);
             return false;
@@ -545,6 +558,10 @@ static bool vtconvert_load_rules(const char* path)
 
         rule.kind = (VtRemapKind)kind;
         vtconvert_rules[vtconvert_rules_count++] = rule;
+        if (kind == VT_REMAP_OFF) {
+            tig_debug_printf("vtconvert: off: prototype %d at %d,%d\n", rule.delta, rule.first, rule.last);
+            continue;
+        }
         tig_debug_printf("vtconvert: %s %d-%d -> %d-%d%s\n",
             kind_name,
             rule.first,
@@ -724,6 +741,32 @@ static bool vtconvert_copy_file(const char* src, const char* dst)
     return true;
 }
 
+// The `off` rules (see above).
+static void vtconvert_off(int64_t obj)
+{
+    int64_t loc;
+    int idx;
+
+    if (obj_field_handle_get(obj, OBJ_F_PROTOTYPE_HANDLE) == OBJ_HANDLE_NULL) {
+        return;
+    }
+
+    loc = obj_field_int64_get(obj, OBJ_F_LOCATION);
+    for (idx = 0; idx < vtconvert_rules_count; idx++) {
+        const VtRemap* rule = &(vtconvert_rules[idx]);
+        if (rule->kind == VT_REMAP_OFF
+            && (int)LOCATION_GET_X(loc) == rule->first
+            && (int)LOCATION_GET_Y(loc) == rule->last
+            && sub_49B290(obj) == rule->delta
+            && (obj_field_int32_get(obj, OBJ_F_FLAGS) & OF_OFF) == 0) {
+            obj_field_int32_set(obj, OBJ_F_FLAGS, obj_field_int32_get(obj, OBJ_F_FLAGS) | OF_OFF);
+            tig_debug_printf("vtconvert: off: prototype %d at %d,%d turned off\n", rule->delta, rule->first, rule->last);
+            vtconvert_changes++;
+            vtconvert_kind_changes[VT_REMAP_OFF]++;
+        }
+    }
+}
+
 static bool vtconvert_sector(const char* src_path, const char* dst_path, VtSectorInfo* info)
 {
     TigFile* in;
@@ -824,6 +867,7 @@ static bool vtconvert_sector(const char* src_path, const char* dst_path, VtSecto
         int64_t obj = vtdump_objects[info->objects_first + idx].obj;
 
         vtconvert_object(obj);
+        vtconvert_off(obj);
         ok = obj_write(out, obj);
     }
 

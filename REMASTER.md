@@ -593,6 +593,17 @@ for the shopkeepers' stock at module start).
   Vormantown's and Dusty Dunes' converted data is byte for byte what it was, and both their
   ending slides still play. The save test passes with and without the archive, and saves made
   with the previous build load in this one.
+- Repaired: the east part of the lower mine (`time present`, around 606,714, with its demons)
+  could not be reached. Its only way in is the pair of stairs at 386,630, in a small room next
+  to the upper mine's corridor, and the module walls that room in with rubble: rocks at 393,622,
+  393,623 and 393,625 and a blocked tile at 393,624, which no script ever clears. The map
+  converter has a new rule kind, `off <x> <y> <proto>`, that sets `OF_OFF` on one sector object
+  (not drawn, does not block). `time.remap` turns off the rock at 393,623 (prototype 4016). The
+  rock stays in the sector: a save's sector difs (`.dif`) refer to objects by their place in the
+  sector's list, so removing it would shift them onto other objects. A rebuilt archive therefore
+  opens the way in existing saves as well. Checked: a walk search over the whole map (the
+  engine's own blocking tests, stairs and ladders taken as reached) found no way to 606,714
+  before; with the rule it is 13 tiles from the corridor, and a save made there loads.
 
 ## Hellgate integration
 
