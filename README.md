@@ -23,7 +23,7 @@ You must own Arcanum to play. This repository and the releases contain no game d
 4. Pick the interface size and game options. They are kept in `remaster.ini` next to the game, where you can change them later.
 5. Start the game with `arcanum-ce.exe` or the desktop shortcut. The original `Arcanum.exe` is left as it is.
 
-Setup changes no original game file, and the uninstaller takes away what it added. Saves stay compatible with the original game. A save made inside a restored area needs the restored content to load.
+Setup changes no original game file, and the uninstaller takes away what it added. Saves stay compatible with the original game. For a save to work in both versions, make it in an area that exists in both. A save made inside a restored module (Vormantown, Dusty Dunes and the others) loads only where the restored modules are installed.
 
 If you would rather install by hand, `ArcanumRemaster-1.0.0-win32.zip` has the game and the data lists. Copy them into your Arcanum folder. The restored content is then built with `remaster/tools/modules/Build-ModulesMod.ps1`.
 
