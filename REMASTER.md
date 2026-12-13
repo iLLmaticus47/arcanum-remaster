@@ -38,6 +38,10 @@ still change, and more are planned (graphics, interface and quality of life).
   Zeebo (Buried Secrets) spoke as if already in the party and could not be asked to join; Weldo's
   "I need you to do something..." was hidden while he followed. An NPC told to wait without ever
   having joined (possible only with the bug) joins when told to stop waiting, so such saves work.
+- Zeebo can wear small armor and wield daggers. His art, the plain zombie, has no frames with armor,
+  a weapon or a shield, so the engine refused all three (helmets, gloves, boots, rings and medallions
+  always worked). His look does not change and he swings as if unarmed. Other sizes, other weapons and
+  shields are still refused, and so is everything for other zombies (`item_critter_is_zeebo`).
 - Fix: scripts set a lock state, not a bool (`object_locked_set`). As in the original, 1 locks,
   0 unlocks until the door relocks an hour later and 2 unlocks for good. The bool turned 2 into
   "lock", so the guard at Gilbert Bates' estate locked the door when he let the player in.

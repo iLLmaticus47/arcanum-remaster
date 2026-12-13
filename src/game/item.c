@@ -45,6 +45,7 @@ static int sub_465010(int64_t obj);
 static tig_art_id_t sub_4650D0(int64_t critter_obj);
 static int64_t item_ammo_obj(int64_t obj, int ammo_type);
 static bool sub_465AE0(int64_t a1, int64_t a2, tig_art_id_t* art_id_ptr);
+static bool item_critter_is_zeebo(int64_t critter_obj);
 static bool sub_466A00(int64_t a1, int64_t key_obj);
 static void sub_466A50(int64_t key_obj, int64_t key_ring_obj);
 static void sub_466AA0(int64_t critter_obj, int64_t a2);
@@ -2654,6 +2655,20 @@ bool sub_464C80(int64_t item_obj)
     return true;
 }
 
+// REMASTER: Zeebo (Buried Secrets) has the art of the plain zombie, which is
+// drawn only bare: no armor, no weapon, no shield. `sub_464D20` therefore
+// refuses them all. He may wear small armor and wield daggers anyway; his look
+// does not change (see `sub_465020` and `sub_465AE0`). Other zombies do not.
+bool item_critter_is_zeebo(int64_t critter_obj)
+{
+    // "Zeebo the Littlest Zombie" in the merged gamedesc.mes.
+    const int zeebo_description = 31982;
+
+    return obj_field_int32_get(critter_obj, OBJ_F_TYPE) == OBJ_TYPE_NPC
+        && obj_field_int32_get(critter_obj, OBJ_F_DESCRIPTION) == zeebo_description
+        && tig_art_type(obj_field_int32_get(critter_obj, OBJ_F_CURRENT_AID)) == TIG_ART_TYPE_MONSTER;
+}
+
 // 0x464D20
 int sub_464D20(int64_t item_obj, int inventory_location, int64_t critter_obj)
 {
@@ -2705,6 +2720,13 @@ int sub_464D20(int64_t item_obj, int inventory_location, int64_t critter_obj)
         }
 
         item_subtype = tig_art_item_id_subtype_get(obj_field_int32_get(item_obj, OBJ_F_ITEM_USE_AID_FRAGMENT));
+
+        // REMASTER: Zeebo needs no art for a dagger.
+        if (item_subtype == TIG_ART_WEAPON_TYPE_DAGGER
+            && item_critter_is_zeebo(critter_obj)) {
+            break;
+        }
+
         art_id = sub_4650D0(critter_obj);
         art_id = tig_art_critter_id_weapon_set(art_id, item_subtype);
         if (tig_art_critter_id_weapon_get(art_id) != item_subtype) {
@@ -2738,6 +2760,19 @@ int sub_464D20(int64_t item_obj, int inventory_location, int64_t critter_obj)
         break;
     case ITEM_INV_LOC_ARMOR:
         armor_flags = obj_field_int32_get(item_obj, OBJ_F_ARMOR_FLAGS);
+
+        // REMASTER: Zeebo wears the small size, whatever his race says, and
+        // needs no art for it.
+        if (item_critter_is_zeebo(critter_obj)) {
+            if ((armor_flags & OARF_SIZE_SMALL) == 0) {
+                return ITEM_CANNOT_WRONG_WEARABLE_SIZE;
+            }
+            if ((armor_flags & OARF_FEMALE_ONLY) != 0) {
+                return ITEM_CANNOT_WRONG_WEARABLE_GENDER;
+            }
+            break;
+        }
+
         if ((item_armor_size(stat_level_get(critter_obj, STAT_RACE)) & armor_flags) == 0) {
             return ITEM_CANNOT_WRONG_WEARABLE_SIZE;
         }
@@ -2805,6 +2840,13 @@ tig_art_id_t sub_465020(int64_t obj)
         }
     } else {
         weapon_type = TIG_ART_WEAPON_TYPE_NO_WEAPON;
+        shield_type = 0;
+    }
+
+    // REMASTER: Zeebo fights with the unarmed art, whatever he holds.
+    if (weapon_type != TIG_ART_WEAPON_TYPE_NO_WEAPON
+        && item_critter_is_zeebo(obj)) {
+        weapon_type = TIG_ART_WEAPON_TYPE_UNARMED;
         shield_type = 0;
     }
 
@@ -3197,6 +3239,12 @@ bool sub_465AE0(int64_t a1, int64_t a2, tig_art_id_t* art_id_ptr)
     tig_art_id_t use_aid_fragment;
     int subtype;
     tig_art_id_t aid;
+
+    // REMASTER: armor does not change Zeebo's look.
+    if (item_critter_is_zeebo(a2)) {
+        *art_id_ptr = obj_field_int32_get(a2, OBJ_F_CURRENT_AID);
+        return true;
+    }
 
     if (a1 != OBJ_HANDLE_NULL) {
         current_aid = obj_field_int32_get(a2, OBJ_F_CURRENT_AID);
